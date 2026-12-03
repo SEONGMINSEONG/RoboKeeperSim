@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=RoboKeeperSim
+Comment=듀얼 RoboSense Airy 로봇 골키퍼 라이다 시뮬레이터
+Exec=AppRun
+Icon=robokeepersim
+Categories=Science;Engineering;
+Terminal=false

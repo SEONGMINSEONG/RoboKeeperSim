@@ -1,0 +1,458 @@
+extends Node3D
+## RoboKeeperSim 뷰어. 파이썬(rk_sim/godot_link.py)과 TCP 로 연결해 장면·점군·상태를 받아 그린다.
+## 조작: 마우스 왼쪽 드래그 회전, 휠 줌, 가운데/오른쪽 드래그 이동 · F 공 따라가기 · V 시점 프리셋
+##       P 공 P1 배치, K 킥(무작위 표적), R 초기화, Space 일시정지, [ ] 배속, ←/→ 키퍼 ±15°, ↓ 키퍼 0°
+##       1/2 라이다 점군 켬/끔, C 천장, W 벽, Z 구역 선, H 도움말, Q/Esc 종료
+
+var args := {}
+var tcp := StreamPeerTCP.new()
+var rx := PackedByteArray()
+var connected := false
+var info := {}
+var scene_root: Node3D
+var body: Node3D
+var ball: Node3D
+var pc := {}                 # lidar1/lidar2 → MeshInstance3D
+var pc_n := {}
+var pc_ball := {}
+var show := {"lidar1": true, "lidar2": true, "ceiling": false, "walls": true, "zones": true, "help": true}
+var cam: Camera3D
+var orbit := {"target": Vector3(0.0, 1.0, 0.0), "dist": 9.0, "yaw": deg_to_rad(150), "pitch": deg_to_rad(22)}
+var follow := false
+var drag := 0
+var hud: Label
+var help: Label
+var logbox: Label
+var logs: PackedStringArray = []
+var st := {}
+var zones: MeshInstance3D
+var font: FontFile
+var fps_t := 0.0
+var fps_n := 0
+var fps := 0.0
+var pc_t := {}
+var shot_path := ""            # --shot=경로 --shot-delay=초 : 시험용 화면 저장
+var shot_at := 0.0
+var elapsed := 0.0
+
+func _ready() -> void:
+	for a in OS.get_cmdline_user_args():
+		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
+		args[kv[0]] = kv[1] if kv.size() > 1 else ""
+	font = FontFile.new()                 # 가져오기(.godot 캐시) 없이 바로 읽음
+	font.load_dynamic_font(ProjectSettings.globalize_path("res://fonts/Pretendard-Medium.otf"))
+	_build_env()
+	_build_gizmo()
+	_build_ui()
+	if args.has("scene"):
+		_load_scene(str(args["scene"]))
+	tcp.connect_to_host("127.0.0.1", int(args.get("port", "0")))
+	get_viewport().get_window().title = "RoboKeeperSim"
+	shot_path = str(args.get("shot", ""))
+	shot_at = float(args.get("shot-delay", "3.0"))
+
+# ------------------------------------------------------------------ 장면
+## 원점 축: ROS x 빨강(전방, 슈터 쪽), y 초록(좌), z 파랑(상)
+func _build_gizmo() -> void:
+	var p := PackedVector3Array([Vector3.ZERO, Vector3(1, 0, 0), Vector3.ZERO, Vector3(0, 0, -1), Vector3.ZERO, Vector3(0, 1, 0)])
+	var c := PackedColorArray([Color.RED, Color.RED, Color.GREEN, Color.GREEN, Color(0.3, 0.5, 1), Color(0.3, 0.5, 1)])
+	var mesh := ArrayMesh.new()
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = p
+	arr[Mesh.ARRAY_COLOR] = c
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arr)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.vertex_color_use_as_albedo = true
+	mi.material_override = m
+	add_child(mi)
+
+## 시점 프리셋 (V 키): 슈터 쪽에서 골문 보기 / 키퍼 뒤 / 옆 / 위
+## yaw: 카메라 위치 방향 (0 = Godot +z = ROS -y, 90 = Godot +x = ROS +x(슈터 쪽), 180 = ROS +y, 270 = ROS -x(골 뒤))
+const VIEWS := [
+	{"name": "슈터", "yaw": 90.0, "pitch": 14.0, "dist": 11.0},
+	{"name": "슈터 좌측", "yaw": 125.0, "pitch": 20.0, "dist": 10.0},
+	{"name": "골 뒤", "yaw": 270.0, "pitch": 18.0, "dist": 6.0},
+	{"name": "옆", "yaw": 180.0, "pitch": 12.0, "dist": 9.0},
+	{"name": "위", "yaw": 90.0, "pitch": 80.0, "dist": 14.0}]
+var view_i := 0
+
+func _set_view(i: int) -> void:
+	view_i = i % VIEWS.size()
+	var v: Dictionary = VIEWS[view_i]
+	orbit["yaw"] = deg_to_rad(float(v["yaw"]))
+	orbit["pitch"] = deg_to_rad(float(v["pitch"]))
+	orbit["dist"] = float(v["dist"])
+	follow = false
+	_update_cam()
+
+func _build_env() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.09, 0.10, 0.12)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.7, 0.72, 0.8)
+	env.ambient_light_energy = 0.9
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-55, 35, 0)
+	sun.light_energy = 1.3
+	sun.shadow_enabled = true
+	add_child(sun)
+	cam = Camera3D.new()
+	cam.fov = 60
+	cam.near = 0.05
+	cam.far = 200
+	add_child(cam)
+	_update_cam()
+	for k in ["lidar1", "lidar2"]:
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.vertex_color_use_as_albedo = true
+		m.use_point_size = true
+		m.point_size = 3.0
+		m.disable_fog = true
+		var mi := MeshInstance3D.new()
+		mi.material_override = m
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+		pc[k] = mi
+		pc_n[k] = 0
+		pc_ball[k] = 0
+
+func _load_scene(path: String) -> void:
+	info = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if scene_root:
+		scene_root.queue_free()
+	var doc := GLTFDocument.new()
+	var gstate := GLTFState.new()
+	if doc.append_from_file(str(info["glb"]), gstate) != OK:
+		_log("glb 읽기 실패: " + str(info["glb"]))
+		return
+	scene_root = doc.generate_scene(gstate) as Node3D
+	add_child(scene_root)
+	for n in scene_root.get_children():
+		var nm := String(n.name)
+		if not (n is MeshInstance3D):
+			continue
+		var mi := n as MeshInstance3D
+		if nm == "static_walls":
+			var m := StandardMaterial3D.new()
+			m.albedo_color = Color(0.75, 0.78, 0.85, 0.18)
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+			mi.material_override = m
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.visible = show["walls"]
+		elif nm == "static_ceiling":
+			mi.visible = show["ceiling"]
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		elif nm == "dyn_body":
+			body = mi
+		elif nm == "dyn_ball":
+			ball = mi
+			ball.visible = false
+	# 라이다 위치 표시
+	for k in info.get("lidars", {}):
+		var s := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.04
+		sm.height = 0.08
+		s.mesh = sm
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.3, 0.9, 1.0) if k == "lidar1" else Color(1.0, 0.7, 0.2)
+		m.emission_enabled = true
+		m.emission = m.albedo_color
+		s.material_override = m
+		s.transform = _xf(info["lidars"][k]["T"])
+		scene_root.add_child(s)
+	_build_zones()
+	var pv: Array = info["pivot"]
+	orbit["target"] = Vector3(pv[0], pv[1] + 0.8, pv[2])
+	_set_view(int(args.get("view", "0")))
+
+static func _xf(a: Array) -> Transform3D:
+	return Transform3D(Basis(Vector3(a[0], a[4], a[8]), Vector3(a[1], a[5], a[9]), Vector3(a[2], a[6], a[10])),
+		Vector3(a[3], a[7], a[11]))
+
+## 골문 평면 위 12구역 경계선 (피벗에서 15° 간격 방사선, 실기 angle_layout 규약)
+func _build_zones() -> void:
+	if zones:
+		zones.queue_free()
+	var pv: Array = info["pivot"]
+	var gx := float(info["goal_x"])
+	var gw := float(info["goal_width"])
+	var gh := float(info["goal_height"])
+	var fy := float(info["floor_z"])      # ROS z → Godot y
+	var p := PackedVector3Array()
+	var c := PackedColorArray()
+	var col := Color(0.4, 1.0, 0.5, 0.8)
+	var piv := Vector3(gx + 0.001, pv[1], pv[2])
+	for k in range(13):
+		var ang := deg_to_rad(90.0 - 15.0 * k)     # +90 → -90 (화면각: + 는 +y(ROS) = -z(Godot))
+		var dir := Vector3(0.0, cos(ang), -sin(ang))
+		# 골문 틀(폭 gw, 높이 gh) 과 교차하는 길이
+		var tmax := 1e9
+		if abs(dir.z) > 1e-6:
+			tmax = min(tmax, (gw / 2.0) / abs(dir.z))
+		if dir.y > 1e-6:
+			tmax = min(tmax, (fy + gh - piv.y) / dir.y)
+		if tmax > 1e8:
+			continue
+		p.append(piv)
+		p.append(piv + dir * tmax)
+		c.append(col)
+		c.append(col)
+	# 골문 틀
+	var corners := [Vector3(gx, fy, -gw / 2), Vector3(gx, fy + gh, -gw / 2), Vector3(gx, fy + gh, gw / 2), Vector3(gx, fy, gw / 2)]
+	for i in range(4):
+		p.append(corners[i]); p.append(corners[(i + 1) % 4])
+		c.append(Color(1, 1, 1, 0.6)); c.append(Color(1, 1, 1, 0.6))
+	var mesh := ArrayMesh.new()
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = p
+	arr[Mesh.ARRAY_COLOR] = c
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arr)
+	zones = MeshInstance3D.new()
+	zones.mesh = mesh
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.vertex_color_use_as_albedo = true
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	zones.material_override = m
+	zones.visible = show["zones"]
+	add_child(zones)
+
+# ------------------------------------------------------------------ UI
+func _build_ui() -> void:
+	var cl := CanvasLayer.new()
+	add_child(cl)
+	hud = _label(cl, Vector2(12, 10), 17)
+	help = _label(cl, Vector2(12, 0), 14)
+	help.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	help.position = Vector2(12, 900 - 70)
+	help.text = "P 공 배치 · K 킥 · R 초기화 · Space 정지 · [ ] 배속 · ←/→ 키퍼 ±15° · ↓ 0° · 1/2 라이다 · C 천장 · W 벽 · Z 구역 · V 시점 · F 따라가기 · H 도움말 · Q 종료\n마우스: 왼쪽 드래그 회전, 휠 줌, 오른쪽 드래그 이동"
+	logbox = _label(cl, Vector2(0, 10), 14)
+	logbox.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	logbox.position = Vector2(1500 - 560, 10)
+	logbox.size = Vector2(540, 400)
+	logbox.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+
+func _label(parent: Node, pos: Vector2, size: int) -> Label:
+	var l := Label.new()
+	l.position = pos
+	l.add_theme_font_override("font", font)
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", Color(0.95, 0.95, 0.95))
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	l.add_theme_constant_override("shadow_offset_x", 1)
+	l.add_theme_constant_override("shadow_offset_y", 1)
+	parent.add_child(l)
+	return l
+
+func _log(s: String) -> void:
+	logs.append(s)
+	while logs.size() > 14:
+		logs.remove_at(0)
+	logbox.text = "\n".join(logs)
+
+func _hud() -> void:
+	var lines := PackedStringArray()
+	lines.append("t = %.2f s   %s   배속 x%.2f   화면 %.0f fps" % [float(st.get("t", 0.0)),
+		"일시정지" if st.get("paused", false) else "진행", float(st.get("rtf", 1.0)), fps])
+	if st.get("ball_visible", false) and st.has("ball_ros"):
+		var b: Array = st["ball_ros"]
+		lines.append("공  x %+.2f  y %+.2f  z %+.2f m   속도 %.1f m/s" % [b[0], b[1], b[2], float(st.get("ball_speed", 0.0))])
+	else:
+		lines.append("공  없음")
+	var tgt = st.get("keeper_target", null)
+	lines.append("키퍼 화면각 %+.1f°   목표 %s" % [float(st.get("keeper_deg", 0.0)), ("%+.1f°" % float(tgt)) if tgt != null else "-"])
+	lines.append("점군  lidar1 %d (공 %d)   lidar2 %d (공 %d)" % [pc_n["lidar1"], pc_ball["lidar1"], pc_n["lidar2"], pc_ball["lidar2"]])
+	var cp := cam.global_position
+	lines.append("시점 %s   카메라 ROS (x %+.1f, y %+.1f, z %+.1f)" % [VIEWS[view_i]["name"], cp.x, -cp.z, cp.y])
+	for k in ["recorder", "mlp", "zone", "shot"]:
+		if st.has(k):
+			lines.append("%s: %s" % [k, str(st[k])])
+	hud.text = "\n".join(lines)
+
+# ------------------------------------------------------------------ 네트워크
+func _net() -> void:
+	tcp.poll()
+	var s := tcp.get_status()
+	if s == StreamPeerTCP.STATUS_ERROR or (s == StreamPeerTCP.STATUS_NONE and connected):
+		get_tree().quit()
+		return
+	if s != StreamPeerTCP.STATUS_CONNECTED:
+		return
+	connected = true
+	var n := tcp.get_available_bytes()
+	if n > 0:
+		rx.append_array(tcp.get_data(n)[1])
+	var off := 0
+	var latest_state := {}
+	while rx.size() - off >= 8:
+		var jl := rx.decode_u32(off)
+		var bl := rx.decode_u32(off + 4)
+		if rx.size() - off < 8 + jl + bl:
+			break
+		var msg = JSON.parse_string(rx.slice(off + 8, off + 8 + jl).get_string_from_utf8())
+		var bin := rx.slice(off + 8 + jl, off + 8 + jl + bl)
+		off += 8 + jl + bl
+		if typeof(msg) != TYPE_DICTIONARY:
+			continue
+		match msg["type"]:
+			"state":
+				latest_state = msg
+			"pc":
+				_on_pc(msg, bin)
+			"world":
+				_load_scene(str(msg["scene"]))
+			"log":
+				_log(str(msg["text"]))
+			"bye":
+				get_tree().quit()
+	if off > 0:
+		rx = rx.slice(off)
+	if not latest_state.is_empty():
+		_on_state(latest_state)
+
+func _arr(msg: Dictionary, bin: PackedByteArray, name: String) -> PackedByteArray:
+	var d: Array = msg["arrays"][name]
+	return bin.slice(int(d[0]), int(d[0]) + int(d[1]))
+
+func _on_pc(m: Dictionary, bin: PackedByteArray) -> void:
+	var k := str(m["name"])
+	if not pc.has(k):
+		return
+	pc_n[k] = int(m.get("n", 0))
+	pc_ball[k] = int(m.get("ball_pts", 0))
+	var mi: MeshInstance3D = pc[k]
+	if pc_n[k] == 0:
+		mi.mesh = null
+		return
+	var xyz := _arr(m, bin, "xyz").to_float32_array()
+	var col := _arr(m, bin, "col").to_float32_array()
+	var p := PackedVector3Array()
+	var c := PackedColorArray()
+	var n: int = xyz.size() / 3
+	p.resize(n)
+	c.resize(n)
+	for i in range(n):
+		p[i] = Vector3(xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2])
+		c[i] = Color(col[4 * i], col[4 * i + 1], col[4 * i + 2], col[4 * i + 3])
+	var mesh := ArrayMesh.new()
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = p
+	arr[Mesh.ARRAY_COLOR] = c
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_POINTS, arr)
+	mi.mesh = mesh
+	mi.visible = show[k]
+
+func _on_state(m: Dictionary) -> void:
+	st = m
+	if body and m.has("T_body"):
+		body.transform = _xf(m["T_body"])
+	if ball:
+		ball.visible = bool(m.get("ball_visible", false))
+		if ball.visible and m.has("ball"):
+			var b: Array = m["ball"]
+			ball.position = Vector3(b[0], b[1], b[2])
+			if follow:
+				orbit["target"] = ball.position
+	_hud()
+
+func _cmd(d: Dictionary) -> void:
+	if not connected:
+		return
+	d["type"] = "cmd"
+	var js := JSON.stringify(d).to_utf8_buffer()
+	var hdr := PackedByteArray()
+	hdr.resize(8)
+	hdr.encode_u32(0, js.size())
+	hdr.encode_u32(4, 0)
+	tcp.put_data(hdr + js)
+
+# ------------------------------------------------------------------ 입력·카메라
+func _update_cam() -> void:
+	var t: Vector3 = orbit["target"]
+	var d: float = orbit["dist"]
+	var yaw: float = orbit["yaw"]
+	var pitch: float = orbit["pitch"]
+	var pos := t + Vector3(cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw)) * d
+	cam.look_at_from_position(pos, t, Vector3.UP)
+
+func _unhandled_input(e: InputEvent) -> void:
+	if e is InputEventMouseButton:
+		var mb := e as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			orbit["dist"] = max(0.5, orbit["dist"] * 0.9)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			orbit["dist"] = min(80.0, orbit["dist"] * 1.1)
+		elif mb.button_index == MOUSE_BUTTON_LEFT:
+			drag = 1 if mb.pressed else 0
+		elif mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_MIDDLE:
+			drag = 2 if mb.pressed else 0
+		_update_cam()
+	elif e is InputEventMouseMotion and drag:
+		var mm := e as InputEventMouseMotion
+		if drag == 1:
+			orbit["yaw"] -= mm.relative.x * 0.006
+			orbit["pitch"] = clamp(orbit["pitch"] + mm.relative.y * 0.006, -1.4, 1.5)
+		else:
+			var b := cam.global_transform.basis
+			orbit["target"] += (-b.x * mm.relative.x + b.y * mm.relative.y) * 0.0025 * orbit["dist"]
+			follow = false
+		_update_cam()
+	elif e is InputEventKey and e.pressed and not e.echo:
+		var k := (e as InputEventKey).keycode
+		match k:
+			KEY_P: _cmd({"action": "place"})
+			KEY_K: _cmd({"action": "kick"})
+			KEY_R: _cmd({"action": "reset"})
+			KEY_SPACE: _cmd({"action": "pause"})
+			KEY_BRACKETRIGHT: _cmd({"action": "rtf", "value": 2.0})
+			KEY_BRACKETLEFT: _cmd({"action": "rtf", "value": 0.5})
+			KEY_LEFT: _cmd({"action": "keeper", "delta": -15.0})
+			KEY_RIGHT: _cmd({"action": "keeper", "delta": 15.0})
+			KEY_DOWN: _cmd({"action": "keeper", "value": 0.0})
+			KEY_1: show["lidar1"] = not show["lidar1"]; pc["lidar1"].visible = show["lidar1"]
+			KEY_2: show["lidar2"] = not show["lidar2"]; pc["lidar2"].visible = show["lidar2"]
+			KEY_C: show["ceiling"] = not show["ceiling"]; _set_vis("static_ceiling", show["ceiling"])
+			KEY_W: show["walls"] = not show["walls"]; _set_vis("static_walls", show["walls"])
+			KEY_Z: show["zones"] = not show["zones"]; if zones: zones.visible = show["zones"]
+			KEY_F: follow = not follow
+			KEY_V: _set_view(view_i + 1)
+			KEY_H: show["help"] = not show["help"]; help.visible = show["help"]
+			KEY_Q, KEY_ESCAPE: _cmd({"action": "quit"}); get_tree().quit()
+
+func _set_vis(name: String, v: bool) -> void:
+	if scene_root:
+		var n := scene_root.find_child(name, false, false)
+		if n:
+			(n as Node3D).visible = v
+
+func _process(dt: float) -> void:
+	_net()
+	elapsed += dt
+	if shot_path != "" and elapsed >= shot_at:
+		var img := get_viewport().get_texture().get_image()
+		img.save_png(shot_path)
+		_log("화면 저장 " + shot_path)
+		shot_path = ""
+	fps_n += 1
+	fps_t += dt
+	if fps_t >= 0.5:
+		fps = fps_n / fps_t
+		fps_n = 0
+		fps_t = 0.0
+		_hud()
+	if follow:
+		_update_cam()

@@ -1,0 +1,11 @@
+# 6 m 에서 골문 왼쪽 위(키퍼 기준 y=-0.9, z=0.8)로 15 m/s 직선 슛. 0.5 s 에 출발, 키퍼는 1.0 s 에 -45° 명령(스크립트)
+duration: 2.5
+goal_x: 0.0
+ball:
+  mode: shot
+  pos: [6.0, 0.3, -0.105]
+  target: [0.0, -0.9, 0.8]
+  speed_x: 15.0
+  t_launch: 0.5
+keeper:
+  commands: [[1.0, -45.0]]

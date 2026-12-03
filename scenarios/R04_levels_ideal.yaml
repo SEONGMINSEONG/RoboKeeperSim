@@ -1,0 +1,7 @@
+# 회귀(참고): 수준별 속도에서 이상 응답(정답 구역, 150 ms) + 실기 모터 응답이 얼마나 막는지. 빠른 슛은 비행 0.3 s 라 물리적으로 못 막는 경우가 정상.
+name: R04 수준별 속도 · 이상 응답
+description: 초등/고등/아마추어/프로 수준 각 3회(회전 무작위), 정답 구역 150 ms 명령. 차단율 기준은 낮게(0.3) — 응답 한계 관찰용.
+cond:
+  shot: {n: 12, seed: 21, hold: 1.0, settle: 1.0, interval: 0.5, warmup: 0.5, level: random, spin: random}
+  keeper: {source: ideal, ideal_delay: 0.15, over_limit: clamp}
+criteria: {min_block_rate: 0.3, min_cmd_rate: 0.9}

@@ -1,0 +1,12 @@
+# 회귀: 느리고 낮은 슛 (바닥 근처, 링 0 가림 검증). 고정 표적 목록 — 구역 2~11 안(피벗 높이 0.26 m 아래/옆 구역 1·12 는 R03)
+name: R02 낮은 느린 슛
+description: 9~12 m/s, 바닥 위 0.3~0.5 m, 구역 2·7·11. 공 점수(검출 구간 x>3 m 평균) ≥ 3 과 차단율.
+cond:
+  shot: {seed: 5, hold: 1.0, settle: 1.0, interval: 0.5, warmup: 0.5}
+  keeper: {source: ideal, ideal_delay: 0.15}
+shots:
+  - [-0.5, 0.4, 9.0, 0.0]
+  - [0.0, 0.3, 11.0, 0.0]
+  - [0.6, 0.5, 10.0, 0.0]
+  - [-0.3, 0.35, 12.0, 0.0]
+criteria: {min_block_rate: 0.75, min_ball_pts: 3.0}

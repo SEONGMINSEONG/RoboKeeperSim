@@ -1,0 +1,5 @@
+# 실기 정지 공 bag(original_20261110T174847Z) 재현: 공 중심 (8.53, -0.04, 0.29)
+duration: 3.0
+ball:
+  mode: static
+  pos: [8.53, -0.04, 0.29]

@@ -1,0 +1,7 @@
+# 회귀: 무작위 슛 6회, 이상 응답(정답 구역, 150 ms) 키퍼 → 물리 차단·구역 판정 자체 검증
+name: R01 무작위 슛 · 이상 응답
+description: 골문 전체 균일 표적 6회(초등 속도, 회전 무작위), 키퍼는 정답 구역으로 150 ms 뒤 명령. 차단율·구역 일치·공 점수 기준.
+cond:
+  shot: {n: 6, seed: 11, hold: 1.0, settle: 1.0, interval: 0.5, warmup: 0.5, level: u12, spin: random}
+  keeper: {source: ideal, ideal_delay: 0.15, over_limit: clamp}
+criteria: {min_block_rate: 0.9, min_zone_rate: 0.9, max_first_cmd_s: 0.3, min_ball_pts: 3.0}

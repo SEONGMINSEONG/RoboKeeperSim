@@ -1,0 +1,18 @@
+# 환경 / 캐시 / 결과
+.venv/
+__pycache__/
+*.pyc
+results/
+godot/.godot/
+
+# 빌드 산출물 (cmake -S cpp -B build && cmake --build build 로 만든다)
+build/
+lib/*.so
+
+# 제3자 자료 (각자 내려받기 — docs/DEVELOPMENT.md '설치' 참고)
+third_party/
+
+# 학습 실행 결과·체크포인트
+rl/runs/
+*.pt
+*.ckpt

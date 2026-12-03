@@ -1,0 +1,94 @@
+# 개발 문서
+
+소스에서 실행하기, 제3자 자료, 실기 스택 연동, AppImage 빌드, 구성. 처음이라면 [README](../README.md)부터 보세요.
+
+## 설치 (소스)
+
+요구 사항: Ubuntu 22.04, NVIDIA RTX GPU + 드라이버 515 이상(RGL 이 CUDA/OptiX 를 드라이버에서 씀), Vulkan(Godot 화면), (선택) ROS 2 Humble.
+
+```bash
+git clone https://github.com/oosuiw/RoboKeeperSim.git && cd RoboKeeperSim
+pip install -r requirements.txt      # numpy scipy PyYAML. ROS 를 쓰면 Humble 과 같은 Python 3.10 환경에 설치
+```
+
+### 직접 내려받을 제3자 자료 (저장소에 포함하지 않음)
+
+| 넣을 위치 | 내용 | 받는 곳 |
+|---|---|---|
+| `third_party/rgl/libRobotecGPULidar.so` | RGL v0.21.0 **core** 빌드 (ROS 확장 없는 것) | [RobotecGPULidar 릴리스](https://github.com/RobotecAI/RobotecGPULidar/releases) → `RGL-core-linux-x64.zip` |
+| `third_party/rgl_src/include/rgl/api/core.h` | RGL 헤더 (C++ 핫패스 빌드에만 필요) | 같은 릴리스의 소스 또는 저장소 `include/` |
+| `third_party/godot/Godot_v4.7.2-stable_linux.x86_64` | Godot 4 (MIT) — 앱 화면 | [godotengine.org](https://godotengine.org/download/linux/) → Linux x86_64 (압축 해제) |
+
+경로는 환경변수로 바꿀 수 있습니다: `RGL_LIB`, `RKSIM_GODOT`, `AIRY_CORE_LIB`.
+
+### C++ 핫패스
+
+```bash
+cmake -S cpp -B build && cmake --build build     # → lib/libairy_core.so (rpath $ORIGIN/../third_party/rgl)
+```
+
+없으면 파이썬 백엔드로 자동 대체되지만(`AirySensor(backend='auto')`) 두 센서 실시간은 어렵습니다. 배포용으로 `-march=x86-64-v3` 로 빌드하며, 이 PC 전용이면 `cpp/CMakeLists.txt` 의 플래그를 `-march=native` 로 바꿔도 됩니다.
+
+## 실행
+
+```bash
+python3 tools/app.py                                   # 시작 화면 (개발 / 시험 / 회귀)
+python3 tools/app.py --mode dev --no-ros               # 바로 개발 모드, ROS 끔
+python3 tools/app.py --mode test --scenario scenarios/R01_random_ideal.yaml
+python3 tools/run_regress.py scenarios/                # 헤드리스 회귀 → results/regress/<시각>/report.md (FAIL 있으면 exit 1)
+python3 tools/app.py --no-ros --selftest results/selftest   # UI 자체 시험 + 스크린샷
+```
+
+옵션: `--window 1500x900`, `--shot 경로 --shot-delay 초`(화면 저장 뒤 종료), `--view N`, `--max-fps`.
+
+### 실기 스택 폐루프
+
+실기 워크스페이스(비공개)가 같은 PC 에 빌드돼 있을 때:
+
+```bash
+source /opt/ros/humble/setup.bash && source /path/to/ws/install/setup.bash
+python3 tools/app.py --mode dev                        # ROS 탭에서 실기 스택 시작, 또는
+python3 tools/run_regress.py scenarios/ --ros --stack  # 회귀를 실기 스택 MLP 가 키퍼를 조종하는 상태로
+```
+
+`launch/sim_stack.launch.py` 가 실기 스택의 서브셋(TF, 교차 발행, 타이밍 모니터, 인지, 레코더, MLP)을 띄웁니다. 드라이버·PTP·모터·UI 노드는 제외합니다.
+워크스페이스 위치는 `RKSIM_WS` 로 줍니다(기본: 상위 폴더의 `Robokeeper_ws`). 레코더는 GUI 노드 안에 있어 `QT_QPA_PLATFORM=offscreen` 으로 띄웁니다.
+
+## AppImage 빌드
+
+```bash
+packaging/build_appimage.sh [버전]      # → build/appimage/RoboKeeperSim-<버전>-x86_64.AppImage (약 170 MB)
+```
+
+python-build-standalone 3.10 + numpy/scipy/PyYAML + RGL core + Godot 4.7.2 + `lib/libairy_core.so` + 코드·설정·모캡·시나리오·문서를 담고,
+동봉 파이썬으로 헤드리스 회귀 1개를 돌려 자체 점검합니다. 먼저 C++ 핫패스를 빌드해 두어야 하고, 같은 PC 에 BeaconSim 빌드가 있으면 내려받은 파일을 재사용합니다.
+`packaging/AppRun` 은 ROS 2 Humble 이 있으면 `setup.sh` 를 읽고, 결과를 `~/RoboKeeperSim_results`(`RKSIM_RESULTS`)에 둡니다. 라이선스 표기는 `packaging/THIRD_PARTY.md`.
+
+## 구성
+
+```
+cpp/airy_core.cpp          C++ 핫패스: RGL 레이캐스트 + 서브레이 strongest 선택 + 조직화 프레임
+rk_sim/airy.py             AiryPattern(셀별 방향표), AirySensor(backend auto|cpp|python), AiryFrame
+rk_sim/scene.py            실내·골대·몸통·공·키커 메시 (개체 ID: FLOOR 1 CEILING 2 WALL 3 GOAL 4 BODY 5 BALL 6 PROP 7 KICKER 8)
+rk_sim/ball.py             공 물리 (RK4, 항력, 마그누스, 너클, 바운드/굴림), solve_shot(표적 → 초속)
+rk_sim/keeper.py           MD1K 응답 모델 + 실기 각도 사이클 (±75°, 80° 초과 FAULT, 복귀)
+rk_sim/shots.py            슛 수준·회전 프로파일
+rk_sim/mocap.py            CMU 모캡 키커 (assets/mocap/cmu)
+rk_sim/engine.py           센서 2대 + 씬 + 공 + 키퍼를 시간 순으로 진행
+rk_sim/ros_bridge.py       PointCloud2(900×96, step 27) 발행, 실시간 페이싱, DIFOP, 정답 토픽, 목표각 구독
+rk_sim/server.py           앱 백엔드 (Godot 클라이언트와 소켓, 세션·시험·회귀)
+rk_sim/runner.py, evaluate.py   슛 실행과 채점
+godot/                     Godot 4 앱 화면 (client.gd, sidebar.gd, form.gd, fx.gd, selftest.gd)
+tools/                     app.py, run_regress.py, run_batch.py, 평가·bag 분석 도구
+rl/                        학습 데이터 생성, 오라클, 인지 모델 (실험 중)
+scenarios/                 회귀 시나리오 YAML
+config/                    Airy 방향표(npz)·타이밍(json)
+packaging/                 AppImage 빌드, AppRun, 아이콘, 제3자 고지
+```
+
+## 실기 값을 기다리는 임시 값
+
+- 세기(intensity) 모델: 미보정. 거리·기하는 bag 과 맞췄으나 세기는 임시 곡선.
+- 키퍼 모터 매개변수: 무부하 실측 근사. 부하 장착 실측(수신 → ±2° 중앙값 318 ms)보다 약간 빠름.
+- 바닥 z −0.21 m, 골대 깊이 1.8 m, lidar2 피치: 가정값. 공 받침대 높이와 모캡 발 높이 불일치.
+- 실기 스택 발견 사항: MLP 구역 1·12 대표각 ±82° 가 모터 노드 FAULT 기준(80°)을 넘음 (실기 미수정, 심은 그대로 재현).
