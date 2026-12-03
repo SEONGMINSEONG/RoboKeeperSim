@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from rk_sim.ball import Ball  # noqa: E402
 from rk_sim.runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond  # noqa: E402
 from rl.common import crop_index, SENSORS  # noqa: E402
+from rk_sim.timing import AVAILABLE_PROFILES  # noqa: E402
 
 PRE = 0.6           # 킥 전 저장 구간 [s]
 POST = 0.1          # 통과 뒤 저장 구간 [s]
@@ -45,11 +46,13 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--n', type=int, default=500)
     ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--timing-profile', choices=AVAILABLE_PROFILES, default='historical_20261110')
     ap.add_argument('--log_every', type=int, default=50)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     cond = merge_cond(DEFAULT_COND, dict(shot=dict(hold=0.0, settle=0.2, interval=0.0, warmup=0.0),
-                                         keeper=dict(source='none'), ros=dict(enabled=False)))
+                                         keeper=dict(source='none'), ros=dict(enabled=False),
+                                         sensor=dict(timing_profile=a.timing_profile)))
     rng = np.random.default_rng(a.seed)
     eng = make_engine(cond, seed=a.seed)
     seq = ShotSequencer(eng, cond, np.random.default_rng(a.seed + 7919), log=lambda *x: None)
@@ -68,20 +71,20 @@ def main():
         seq.kick()
         t_launch_est = seq.t_next if seq.phase == 'runup' else seq.rec.t_launch
         t_win0 = t_launch_est - PRE
-        cmds = keeper_schedule(rng, t_win0, t_launch_est + plan['t_cross'])
+        cmds = keeper_schedule(rng, max(eng.t, t_win0), t_launch_est + plan['t_cross'])
         sent = []
+        for t, angle in cmds:
+            def send(t=t, angle=angle):
+                eng.command_keeper(angle, t_cmd=t)
+                sent.append((round(t, 4), round(angle, 2)))
+            eng.schedule(t, send)
         local = len(buf['shots'])
         while True:
             key = min(eng.next_frame, key=eng.next_frame.get)
             t0 = eng.next_frame[key]
-            while cmds and cmds[0][0] <= t0:
-                t, d = cmds.pop(0)
-                eng.command_keeper(d, t_cmd=t)
-                sent.append((round(t, 4), round(d, 2)))
             if t0 + eng.period <= t_win0:                      # 저장 구간 전: 레이캐스트 없이 시각만
                 eng.next_frame[key] = t0 + eng.period
                 eng.scene_update(t0 + eng.period)
-                eng.t = max(eng.t, t0 + eng.period)
                 seq.tick()
                 continue
             key, fr = eng.step_to_next_frame()
@@ -95,7 +98,8 @@ def main():
             buf['dist'].append(dm)
             buf['ent'].append(e.astype(np.uint8))
             buf['frames'].append([local, SENSORS.index(key), fr.t_start, fr.t_header, fr.t_emit, t_ball, int(ballm.sum()),
-                                  int((e == 6).sum()), float(eng.scene.keeper_angle), fr.drop_head, fr.drop_tail, int((e == 8).sum())])
+                                  int((e == 6).sum()), float(eng.ground_truth(fr.t_start)['keeper_angle_deg']),
+                                  fr.drop_head, fr.drop_tail, int((e == 8).sum())])
             n_frames += 1
             seq.tick()
             if seq.rec is not None and eng.t >= seq.rec.t_cross + POST:

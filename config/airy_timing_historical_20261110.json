@@ -1,0 +1,65 @@
+{
+  "_source": "tools/analyze_bag_timing.py on original_20261110T174847Z (303 frames) and trail_filter_aba capture_20261110T171736Z (400 frames), 2026-12-02",
+  "period_s": 0.1,
+  "period_jitter_sd_s": 4e-05,
+  "phase_s": 0.05005,
+  "block_dt_s": 0.0001111031,
+  "publish_delay_s": {
+    "lidar1": {
+      "mean": 0.117,
+      "sd": 0.0018,
+      "min": 0.111,
+      "max": 0.126
+    },
+    "lidar2": {
+      "mean": 0.1174,
+      "sd": 0.0017,
+      "min": 0.1113,
+      "max": 0.126
+    }
+  },
+  "drop_head": {
+    "every_n_frames": 10,
+    "blocks": 41,
+    "blocks_jitter": [
+      -2,
+      0
+    ],
+    "header_shift_prob": 0.2
+  },
+  "drop_tail_prob": 0.08,
+  "ring_group_size": 8,
+  "ring_group_offset_us": [
+    0.0,
+    5.72,
+    12.4,
+    19.07,
+    25.75,
+    33.38,
+    41.96,
+    50.54,
+    59.13,
+    70.33,
+    81.78,
+    93.22
+  ],
+  "_notes": [
+    "period: 헤더 간격 평균 100.000 ms, 순수 지터 sd 0.04 ms (trail bag lidar2). ±4.6 ms 점프는 drop_head 의 header_shift 로 재현.",
+    "phase: lidar2 − lidar1 헤더 = 50.06 ms (sd 0.5, 점프 포함), 드리프트 −0.6 µs/s → 무시.",
+    "publish_delay: 수신 − 헤더 = 116.8 / 117.2 ms (sd 1.8). 심은 헤더 + 이 지연에 발행한다(이전엔 헤더 + 100 ms).",
+    "drop_head: 10프레임마다 1번(1 Hz, DIFOP 주기와 일치) 프레임 앞 41블록(16.4°, 4.56 ms) 결손 → 859~861 블록. 그중 ~20% 는 헤더가 +4.56 ms 이동(주기 104.6/95.4 ms 쌍).",
+    "drop_tail: 8% 프레임이 899 블록(마지막 1블록 결손).",
+    "ring offsets: 블록 안 96 링을 8개씩 12그룹으로 발사, 그룹 시작 오프셋(µs). 열 순서 = bag ring 순서 = 패턴 ring_order."
+  ],
+  "profile_name": "historical_20261110",
+  "schema_version": 2,
+  "publish_delay_reference": "sensor_header_to_bag_receipt",
+  "evidence": {
+    "status": "historical_approximation",
+    "source": "tools/analyze_bag_timing.py on original_20261110T174847Z (303 frames) and trail_filter_aba capture_20261110T171736Z (400 frames), 2026-12-02",
+    "latency": "Measured bag-receipt minus sensor-header; simulator publication approximates receipt, not driver-only latency.",
+    "dropout": "Historical raw-frame approximation; not calibrated to December shots.",
+    "header_shift_delay_dependency": "Header-to-receipt delay is sampled independently of shifted headers. Joint conditional delay was not fitted.",
+    "default_rationale": "Keep historical behavior class and source conditions for existing scenarios; recent profile requires explicit selection. Seed realizations change with sensor-independent RNG and the header/emit reference fix."
+  }
+}

@@ -91,12 +91,7 @@ class RosLink:
     def on_frame(self, key, fr):
         if key in self.disabled:
             # 고장 주입: 발행하지 않되 실시간 페이싱은 유지
-            t_emit = self.node.wall_time_for(fr.t_emit if fr.t_emit is not None else fr.t_start + 0.1)
-            while True:
-                dt = t_emit - time.time()
-                if dt <= 0:
-                    break
-                self.node.spin(min(dt, 0.002))
+            self.node.pace_to(fr.t_emit if fr.t_emit is not None else fr.t_start + 0.1)
             return
         self.node.on_frame(key, fr)
 

@@ -32,6 +32,7 @@ KEY_KO = {'auto': '자동 연속', 'n': '슛 횟수', 'seed': '시드', 'rand_se
           'source': '명령 출처', 'ideal_delay': '이상 응답 지연', 'ideal_err': '이상 응답 구역 오차', 'over_limit': '80° 초과 명령', 'recovery_s': '복귀 대기', 'settle_s': '정착 시간',
           'tolerance': '정착 허용', 'target_rpm': '방어 RPM', 'return_rpm': '복귀 RPM', 'dead_time': '데드타임', 'v_max': '최고 속도', 'a_max': '최고 가속', 'limit': '각 한계',
           'beam_div': '빔 발산', 'n_sub': '서브레이', 'range_noise': '거리 잡음', 'chunk': '청크', 'timing': 'bag 타이밍',
+          'timing_profile': '타이밍 측정 조건',
           'dropout_deg': '입사각 컷', 'lidar1': 'lidar1', 'lidar2': 'lidar2', 'floor_z': '바닥 z', 'goal_x': '골대 x',
           'goal_width': '골 폭', 'goal_height': '골 높이', 'goal_depth': '골 깊이', 'body_width': '몸통 폭', 'body_length': '몸통 길이',
           'pivot_height': '피벗 높이', 'ball_radius': '공 반지름', 'platform': '전방 단', 'rails': '앞 레일', 'wall_y': '측벽',
@@ -165,8 +166,12 @@ def tabs(be, mode=None, start=False):
                  tip='움직이는 물체를 몇 블록마다 다시 놓는지. 작을수록 정확, 느림'),
             _f('sensor.dropout_deg', '입사각 컷', 60, 90, '%.0f°', 1)]),
         _card('타이밍 (bag 측정)', 'stopwatch', [
-            _b('sensor.timing', 'bag 타이밍 모델', tip='1 Hz 앞 41블록 결손(859블록), 헤더 ±4.6 ms 점프, 발행 지연 117 ms, 링 8×12 그룹 오프셋'),
-            dict(t='note', text='끄면 900블록 고정, 지터 없음, 발행 = 헤더 + 117 ms 평균')]),
+            dict(t='choice', k='sensor.timing_profile', label='측정 조건', opts=[
+                ['historical_20261110', '11/10 기록 · 결손 포함'],
+                ['recent_20261201', '12/01 기록 · 타이밍 측정']],
+                 tip='비교할 실기 기록과 같은 날짜의 조건을 선택'),
+            _b('sensor.timing', '측정 타이밍 변동 적용', tip='선택한 기록의 헤더 흔들림과 수신 지연 분포를 적용'),
+            dict(t='note', text='12/01 기록은 원시 점군 결손 미측정으로 결손을 생략한 조건. 끄면 변동 없이 선택 조건의 평균 지연 적용')]),
         _card('발행 (고장 주입)', 'bolt', [
             _b('sensor.lidar1', 'lidar1 발행'),
             _b('sensor.lidar2', 'lidar2 발행'),

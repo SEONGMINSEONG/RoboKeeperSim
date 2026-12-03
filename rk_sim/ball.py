@@ -4,6 +4,8 @@
 좌표계 = base_link: x 전방(필드 쪽), 공은 +x 에서 -x 방향(골대 쪽)으로 온다. 바닥 z = floor_z.
 실기 문서가 밝힌 대로 이 계수들은 실측으로 보정된 값이 아니다.
 """
+from bisect import bisect_right
+
 import numpy as np
 
 G = 9.81
@@ -74,6 +76,8 @@ class Ball:
         self.bounces = 0
         self.rolling = False
         self.history = [(self.t, *self.pos)]
+        self._history_times = [self.t]
+        self._velocity_history = [self.vel.copy()]
 
     def step(self, dt):
         p = self.p
@@ -112,6 +116,8 @@ class Ball:
                 self.rolling = False
         self.t += dt
         self.history.append((self.t, *self.pos))
+        self._history_times.append(self.t)
+        self._velocity_history.append(self.vel.copy())
 
     def advance_to(self, t_abs, dt=1e-3):
         while self.t + 1e-12 < t_abs:
@@ -124,6 +130,18 @@ class Ball:
             return self.advance_to(t_abs).copy()
         h = np.asarray(self.history)
         return np.array([np.interp(t_abs, h[:, 0], h[:, i]) for i in (1, 2, 3)])
+
+    def state_at(self, t_abs):
+        """Read-only position and velocity at the same recorded physics time."""
+        if not np.isfinite(t_abs) or t_abs < self.t0 - 1e-10 or t_abs > self.t + 1e-10:
+            raise ValueError('Ball observation is outside recorded history')
+        i = max(0, bisect_right(self._history_times, t_abs) - 1)
+        j = min(i + 1, len(self.history) - 1)
+        span = self._history_times[j] - self._history_times[i]
+        a = (t_abs - self._history_times[i]) / span if span > 0 else 0.0
+        p0, p1 = np.asarray(self.history[i][1:]), np.asarray(self.history[j][1:])
+        v0, v1 = self._velocity_history[i], self._velocity_history[j]
+        return p0 + a * (p1 - p0), v0 + a * (v1 - v0)
 
 
 def simulate_shot(start, vel, spin=(0, 0, 0), params=None, goal_x=0.0, dt=1e-3, t_max=4.0, knuckle=None):

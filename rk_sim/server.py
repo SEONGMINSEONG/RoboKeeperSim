@@ -295,19 +295,19 @@ class Backend:
         self._save_settings()
         self.dirty['ui'] = self.dirty['mode'] = self.dirty['values'] = True
         if mode == 'regress':
+            self.set_paused(True)
             return
         need = prev != mode or self.applied is None or bool(self.changes()) or self.engine is None or mode == 'test'
         if need:
-            self.paused = False
+            self.set_paused(False)
             self.rebuild()
         else:
-            self.paused = False
-            self.gl.reset_pace()
+            self.set_paused(False)
 
     def go_home(self):
         self.prev_mode = self.mode
         self.mode = None
-        self.paused = True
+        self.set_paused(True)
         self.dirty['mode'] = True
 
     def _stage(self, i, n=5):
@@ -337,6 +337,7 @@ class Backend:
                     rclpy.init()
                     self._rclpy_init = True
                 self.link = RosLink(self.engine, self.seq, rate_scale=self.rtf, difop=self.cond['ros']['difop'], log=self.log)
+                self.link.node.set_paused(self.paused)
                 self.seq.ros_ok = True
                 self.seq.met.ros = True
                 self.seq.events = self.link.events
@@ -397,6 +398,7 @@ class Backend:
         self.result_new = show
         self.dirty['mode'] = True
         if show:
+            self.set_paused(True)
             self.toast(('PASS' if self.test_result['ok'] else 'FAIL') + ' · ' + reason, 'ok' if self.test_result['ok'] else 'error')
 
     # ------------------------------------------------------------ 실기 스택
@@ -475,19 +477,21 @@ class Backend:
             self.gl.alive = False
 
     def set_paused(self, on):
-        self.paused = on
+        self.paused = bool(on)
+        if self.link is not None:
+            self.link.node.set_paused(self.paused)
+        self._rtf_t = None
         if not on:
             self.gl.reset_pace()
-            if self.link is not None:
-                self.link.node.t_wall0 = None
 
     def set_rtf(self, v):
+        if not np.isfinite(float(v)):
+            raise ValueError('rate scale must be finite')
         self.rtf = float(np.clip(v, 0.1, 8.0))
         self.gl.rtf = self.rtf
         self.gl.reset_pace()
         if self.link is not None:
             self.link.node.rate_scale = self.rtf
-            self.link.node.t_wall0 = None
         if self.session is not None and not self.session.done:
             self.session.rtf_changed(self.rtf)
         self.dirty['mode'] = True
@@ -523,8 +527,7 @@ class Backend:
         elif name == 'back':
             if self.prev_mode is not None:
                 self.mode, self.prev_mode = self.prev_mode, None
-                self.paused = False
-                self.gl.reset_pace()
+                self.set_paused(False)
                 self.dirty['mode'] = True
         elif name == 'start':
             self.start_mode(self.mode_sel)
@@ -581,7 +584,7 @@ class Backend:
             self.dirty['values'] = True
         elif name == 'finish_test':
             self.finish_test('사용자 종료')
-            self.paused = True
+            self.set_paused(True)
         elif name == 'save_regression':
             if self.test_result is not None:
                 p = save_regression(self.test_result['scenario'])

@@ -24,10 +24,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from rk_sim.evaluate import SHOT_COLS, judge  # noqa: E402
 from rk_sim.runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond  # noqa: E402
 from rk_sim.session import RESULTS  # noqa: E402
+from rk_sim.timing import AVAILABLE_PROFILES  # noqa: E402
 
 
-def run_one(sc, ros, stack_flag, log=print):
+def run_one(sc, ros, stack_flag, log=print, timing_profile=None):
     cond = merge_cond(DEFAULT_COND, sc.get('cond'))
+    if timing_profile is not None:
+        cond['sensor']['timing_profile'] = timing_profile
     shots = sc.get('shots')
     n = len(shots) if shots else int(cond['shot']['n'])
     seed = int(cond['shot']['seed'])
@@ -77,6 +80,7 @@ def run_one(sc, ros, stack_flag, log=print):
     res = seq.met.result(eng.t)
     res['wall_s'] = round(time.time() - t0, 1)
     res['speedup'] = round(eng.t / max(res['wall_s'], 1e-3), 1)
+    res['timing_profile'] = eng.timing.profile
     return res, seq.met.rows()
 
 
@@ -92,6 +96,7 @@ def main():
     ap.add_argument('--out', default=os.path.join(RESULTS, 'regress', time.strftime('%Y%m%d_%H%M%S')))
     ap.add_argument('--ros', action='store_true')
     ap.add_argument('--stack', action='store_true')
+    ap.add_argument('--timing-profile', choices=AVAILABLE_PROFILES, default=None)
     a = ap.parse_args()
     root = os.path.join(os.path.dirname(__file__), '..')
     paths = a.paths or [os.path.join(root, 'scenarios')]
@@ -106,7 +111,7 @@ def main():
             continue
         name = sc.get('name') or os.path.basename(f)
         print(f'▶ {name}: {sc.get("description", "")}', flush=True)
-        res, rows = run_one(sc, a.ros, a.stack)
+        res, rows = run_one(sc, a.ros, a.stack, timing_profile=a.timing_profile)
         crit, ok = judge(res, sc.get('criteria'))
         all_ok &= ok
         d = os.path.join(a.out, os.path.splitext(os.path.basename(f))[0])
