@@ -131,6 +131,8 @@ class Scene:
         p.update(params or {})
         self.p = p
         self.meshes, self.entities = [], {}
+        self._mesh_of = {}                   # name → rgl.Mesh (지울 때)
+        self._kicker_sets = {}               # 반지름 조합 → 캡슐 이름들 (최근 사용 순, 최대 KICKER_SETS 개)
         self.geoms = {}                      # name → (v, f) 원 메시 (뷰어 내보내기용; body·ball 은 로컬 프레임)
         fz, cz, wy, fx, bx = p['floor_z'], p['ceiling_z'], p['wall_y'], p['wall_front_x'], p['wall_back_x']
         self._add('floor', FLOOR, box_mesh((fx - bx, 2 * wy, 0.02), ((fx + bx) / 2, 0, fz - 0.01)))
@@ -191,8 +193,19 @@ class Scene:
         e = rgl.Entity(m, entity_id=eid, ignored_by_sensor=ignored_by_sensor)
         e.set_transform(np.eye(4) if T is None else T)
         self.meshes.append(m)
+        self._mesh_of[name] = m
         self.entities[name] = e
         return e
+
+    def _remove(self, name):
+        e = self.entities.pop(name, None)
+        if e is not None:
+            e.destroy()
+        m = self._mesh_of.pop(name, None)
+        if m is not None:
+            m.destroy()
+            self.meshes = [x for x in self.meshes if x is not m]
+        self.geoms.pop(name, None)
 
     def set_ball(self, center):
         self.ball_center = np.asarray(center, dtype=float)
@@ -213,19 +226,28 @@ class Scene:
         self.entities['body'].set_transform(T)
 
     # ---- 키커(모션캡처 캡슐 뼈대) ----
+    KICKER_SETS = 2      # 지금 키커 + 직전 키커 (겹치는 스캔이 과거 시각을 샘플할 때 직전 슛의 키커가 필요)
+
     def ensure_kicker(self, radii):
-        """뼈 반지름 배열(m)로 캡슐 엔티티 n개 준비. 다른 반지름 조합이면 새로 만든다(이전 것은 숨김)."""
+        """뼈 반지름 배열(m)로 캡슐 엔티티 n개 준비. 다른 반지름 조합이면 새로 만든다(이전 것은 숨김).
+        키커 키가 슛마다 랜덤이라 반지름 조합도 슛마다 다르다 → 오래된 세트는 지운다
+        (안 지우면 숨긴 캡슐이 슛마다 수십 개씩 RGL 장면에 쌓여 레이캐스트가 계속 느려짐)."""
         key = tuple(np.round(np.asarray(radii, float), 4))
         if getattr(self, '_kicker_key', None) == key:
             return
         self.hide_kicker()
         self._kicker_key = key
-        self._kicker = []
-        for i, r in enumerate(key):
-            name = f'kicker_{key}_{i}'
-            if name not in self.entities:
+        names = self._kicker_sets.pop(key, None)
+        if names is None:
+            names = [f'kicker_{key}_{i}' for i in range(len(key))]
+            for name, r in zip(names, key):
                 self._add(name, KICKER, capsule_mesh(float(r)))
-            self._kicker.append(self.entities[name])
+        self._kicker_sets[key] = names                  # 최근 사용을 끝으로
+        while len(self._kicker_sets) > self.KICKER_SETS:
+            old = next(iter(self._kicker_sets))
+            for name in self._kicker_sets.pop(old):
+                self._remove(name)
+        self._kicker = [self.entities[n] for n in names]
         self.hide_kicker()
 
     def set_kicker_pose(self, seg):
@@ -268,3 +290,4 @@ class Scene:
         for m in self.meshes:
             m.destroy()
         self.entities, self.meshes = {}, []
+        self._mesh_of, self._kicker_sets, self._kicker = {}, {}, []

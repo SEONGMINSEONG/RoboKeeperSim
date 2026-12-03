@@ -166,6 +166,11 @@ class Engine:
         self._kicker_times.append(self.t)
         self._kicker_states.append((self.kicker, self.kicker_t0, self.kicker_c0))
         self._kicker_frame = -1
+        # 관측 이력 창(_world.history_seconds) 보다 오래된 상태는 버림 (창 시작 시점의 상태 하나는 남김)
+        cutoff = self.t - self._world.history_seconds
+        i = max(0, bisect_right(self._kicker_times, cutoff) - 1)
+        if i > 0:
+            del self._kicker_times[:i], self._kicker_states[:i]
 
     def kicker_clip_time(self, t_abs):
         if self.kicker is None:

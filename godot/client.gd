@@ -711,7 +711,8 @@ func _on_state(m: Dictionary, bin: PackedByteArray) -> void:
 			var cm := mi.mesh as CapsuleMesh
 			if absf(cm.radius - r) > 1e-4:
 				cm.radius = r
-			cm.height = L + 2.0 * r
+			if absf(cm.height - (L + 2.0 * r)) > 1e-3:   # 넣을 때마다 메시를 새로 만듦 → 바뀐 때만 (뼈 길이는 슛 안에서 거의 일정)
+				cm.height = L + 2.0 * r
 			var yax := d / L if L > 1e-5 else Vector3.UP
 			var tmp := Vector3.RIGHT if absf(yax.x) < 0.9 else Vector3.FORWARD
 			var xax := tmp.cross(yax).normalized()

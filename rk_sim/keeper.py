@@ -11,6 +11,8 @@
   - RECOVERY 중 |각−0| ≤ tolerance(1.0°) 이고 정지 상태가 settle_s(2.0 s) 이어지면 IDLE.
   - RECOVERY/IDLE 중 새 목표각은 바로 받아 DEFEND. 전이 판정은 실기 피드백 폴링(50 Hz) 틱마다.
 """
+import collections
+
 import numpy as np
 
 ACCEPT_DEG = 80.0          # 실기 on_angle: 이 안이면 ±limit 로 클램프, 넘으면 FAULT
@@ -36,7 +38,7 @@ class KeeperModel:
         self.next_poll = 0.0
         self.n_fault = 0
         self._queue = []                        # (적용 시각, 목표각)
-        self.log = []
+        self.log = collections.deque(maxlen=120_000)   # 최근 2 분 (1 ms 마다 쌓여서 무한히 늘던 것)
 
     # ---- 명령 (실기 node.on_angle + AngleCycle.command)
     def command(self, target_deg, t_cmd):
