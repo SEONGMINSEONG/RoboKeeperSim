@@ -15,32 +15,32 @@ python3 tools/run_regress.py scenarios/ [--ros --stack]     # 회귀: 화면 없
 ## 모드
 - **개발**: 수동 슛(P 배치 → K 킥), 자동 연속 슛(A), 조건을 바꾸면 "적용 (재시작)" 배지. 슛/시험/키퍼 출처 등은 재시작 없이 다음 슛부터 반영.
 - **시험**: 슛 N 회를 자동으로 쏘고 기준(차단율·구역 일치율·첫 명령 지연·공 점수·P1/타이밍(ROS))으로 PASS/FAIL. 결과는 `results/gui/<시각>_<이름>/{report.md,result.json,shots.csv,scenario.yaml}`. 결과 창에서 "회귀 시나리오로 저장" → `scenarios/`.
-- **회귀**: `scenarios/*.yaml` 중 `cond`/`criteria` 가 있는 것만 목록. 선택해서 실행하면 `tools/run_regress.py` 하위 프로세스가 돌고 진행·PASS/FAIL 을 시작 화면에 보여 준다. "ROS 연동" 체크면 실시간 + 실기 스택 MLP.
+- **회귀**: `scenarios/*.yaml` 중 `cond`/`criteria` 가 있는 것만 목록. 선택해서 실행하면 `tools/run_regress.py` 하위 프로세스가 돌고 진행·PASS/FAIL 을 시작 화면에 보여 준다. "ROS 연동" 체크면 실시간 + 실제 스택 MLP.
 
 ## 사이드바 탭
-슛(슛 유형: 수준 초등/고등/아마추어/프로/직접 + 회전 무회전/직선/감아차기/톱스핀/백스핀, 아이콘 세그먼트와 무작위 풀 토글 — docs/shot_profiles.md · 키커(모션캡처) 카드 — docs/kicker_mocap.md · 표적·범위·P1 타이밍·배치/킥 버튼·현재 슛 정보) · 키퍼(명령 출처 auto/ros/ideal/none, 이상 응답 지연·구역 오차, 응답 모델, 실기 각도 사이클: 각 한계 ±75°, 80° 초과 명령 FAULT, 복귀 대기 2 s, 정착 2 s, 방어/복귀 RPM) · 센서(빔 발산·서브레이·잡음·청크, bag 타이밍 모델, lidar1/2 발행 끄기 = 고장 주입) · 장면(골대·몸통·실내·단·레일) · ROS(발행, DIFOP, P1 포착 대기, 실기 스택 자동 실행/모드, 스택 시작·종료 버튼, 스택 상태) · [시험](이름·슛 횟수·판정 기준·고장 주입 구간) · 보기(점군 표시, 점 색 세기/센서/정답 라벨, 구역·채움·궤적·통과점·몸통·벽·천장·라벨·범례, 시점 프리셋, UI 배율) · 저장(결과 폴더).
+슛(슛 유형: 수준 초등/고등/아마추어/프로/직접 + 회전 무회전/직선/감아차기/톱스핀/백스핀, 아이콘 세그먼트와 무작위 풀 토글 — docs/shot_profiles.md · 키커(모션캡처) 카드 — docs/kicker_mocap.md · 표적·범위·P1 타이밍·배치/킥 버튼·현재 슛 정보) · 키퍼(명령 출처 auto/ros/ideal/none, 이상 응답 지연·구역 오차, 응답 모델, 실제 각도 사이클: 각 한계 ±75°, 80° 초과 명령 FAULT, 복귀 대기 2 s, 정착 2 s, 방어/복귀 RPM) · 센서(빔 발산·서브레이·잡음·청크, bag 타이밍 모델, lidar1/2 발행 끄기 = 고장 주입) · 장면(골대·몸통·실내·단·레일) · ROS(발행, DIFOP, P1 포착 대기, 실제 스택 자동 실행/모드, 스택 시작·종료 버튼, 스택 상태) · [시험](이름·슛 횟수·판정 기준·고장 주입 구간) · 보기(점군 표시, 점 색 세기/센서/정답 라벨, 구역·채움·궤적·통과점·몸통·벽·천장·라벨·범례, 시점 프리셋, UI 배율) · 저장(결과 폴더).
 
 ## 화면 요소
 - 골문 평면: 12 구역 선(피벗에서 15° 간격), 초록 부채꼴 = 정답 구역, 보라 = 마지막 명령 구역, 하늘색 선 = 키퍼 목표각, 초록 공 = 통과 예정점, 주황 선 = 공 궤적.
 - 점군: lidar1 파랑 · lidar2 주황(세기 밝기), 공에 맞은 점 빨강. 점 색 모드 "정답 라벨" 은 바닥/천장/벽/골대/몸통/공/소품 별 색.
-- 대시보드: 공 x·속도·통과까지, 현재 슛(정답 구역·표적), 통과 결과(차단/실점 + 겹침·빗나감 거리), 키퍼 화면각·목표·첫 명령 지연, 집계(슛·차단·구역 일치·명령), 실기 스택(타이밍 모니터·인지·레코더 P1·MLP 상태), 점군 수.
+- 대시보드: 공 x·속도·통과까지, 현재 슛(정답 구역·표적), 통과 결과(차단/실점 + 겹침·빗나감 거리), 키퍼 화면각·목표·첫 명령 지연, 집계(슛·차단·구역 일치·명령), 실제 스택(타이밍 모니터·인지·레코더 P1·MLP 상태), 점군 수.
 - 재생 바: 일시정지, 배속 0.25~4x, 배치·킥·연속·재시작, 시간/RTF/프레임 계산 시간, 키퍼 출처 칩, ROS 칩, 타이밍 모니터 칩, 표시 토글(L1 L2 구역 궤적), 적용 배지, 대시보드·팔레트·도움말.
 - 단축키: P 배치 · K 킥 · X 치우기 · A 연속 · ←/→ 키퍼 ±15°(수동 개입으로 기록) · ↓ 0° · Space · [ ] 배속 · R 재시작 · 1 2 3 4 V 시점 · F 공 따라가기 · Z T C W 표시 · Ctrl+K 팔레트 · Ctrl+F 검색 · Ctrl+B 사이드바 · F1 도움말.
 
 ## 구조
 - `rk_sim/server.py` Backend(모드·조건·엔진 재생성·ROS 링크·스택·세션·메시지 루프) + GodotLink(창 실행·TCP·페이싱). 송신 소켓은 블로킹(큰 점군이 끊기지 않게), 수신은 MSG_DONTWAIT.
-- `rk_sim/ui_schema.py` 탭·항목 정의, 값 읽기/쓰기, 요약, mode/info 메시지. `rk_sim/runner.py` ShotSequencer(슛 단계기·명령 기록·판정 포착), `rk_sim/evaluate.py` 기준·지표, `rk_sim/session.py` TestSession/RegressRun/프리셋, `rk_sim/roslink.py` ROS 브리지 + 실기 스택 상태 구독, `rk_sim/stack.py` 스택 하위 프로세스.
+- `rk_sim/ui_schema.py` 탭·항목 정의, 값 읽기/쓰기, 요약, mode/info 메시지. `rk_sim/runner.py` ShotSequencer(슛 단계기·명령 기록·판정 포착), `rk_sim/evaluate.py` 기준·지표, `rk_sim/session.py` TestSession/RegressRun/프리셋, `rk_sim/roslink.py` ROS 브리지 + 실제 스택 상태 구독, `rk_sim/stack.py` 스택 하위 프로세스.
 - `godot/client.gd` 3D 장면·점군·오버레이·카메라·UI 조립. `godot/{ui_kit,fx,form,sidebar,start,ux,result_dialog}.gd` 는 BeaconSim 공용(문구만 수정). `godot/selftest.gd` UI 자체 시험. `godot/main.gd` 진입점.
 - 예전 `tools/run_viewer.py` 는 `app.py --mode dev` 로 넘긴다. `run_sim.py --godot`, `run_batch.py --godot` 는 `GodotViewer`(godot_link.py) 가 새 클라이언트 프로토콜로 보낸다.
 
 ## 검증 (2026-12-03)
 - `--selftest`: 시작 화면 3모드 → 개발 시작 → 배치·킥·차단 → 라이브 변경(lidar2 끔) → 재시작 필요 변경(골 폭)과 적용 → 점 색 모드·시점 → 일시정지·배속 → 팔레트·도움말·사이드바 → 시험 2슛 PASS 결과 창. 스크린샷 `results/selftest/*.png`.
-- ROS 폐루프(개발 모드, 실기 스택 자동 실행, 키퍼 auto→ros): P1 포착 → 킥 → MLP 첫 명령 0.14~0.19 s → 키퍼 이동·차단. 타이밍 모니터 OK. 구역 일치는 3/7 (실기 MLP 가 한 구역 바깥을 고르는 경향, 이전 관찰과 같음).
+- ROS 폐루프(개발 모드, 실제 스택 자동 실행, 키퍼 auto→ros): P1 포착 → 킥 → MLP 첫 명령 0.14~0.19 s → 키퍼 이동·차단. 타이밍 모니터 OK. 구역 일치는 3/7 (실제 MLP 가 한 구역 바깥을 고르는 경향, 이전 관찰과 같음).
 - 회귀 `scenarios/R01, R02` 헤드리스 PASS (약 2.7× 실시간).
 
-## 키퍼 각도 사이클 (2026-12-03, 실기 robokeeper_control_MD1k 와 같게)
-- 목표각 수신 → |각| ≤ 80° 면 ±75°(각 한계)로 클램프하고 DEFEND. |각| > 80° 면 실기는 ValueError → FAULT(비활성, 운영자 재활성 필요). 심은 같은 FAULT 를 내고 다음 슛 배치 때 해제한다(`keeper.over_limit` 을 clamp 로 바꾸면 클램프).
-  MLP 구역 1·12 대표각이 ±82.5° 라 실기에서도 이 두 구역 명령은 FAULT 가 된다(실기 스택 쪽 확인 필요).
+## 키퍼 각도 사이클 (2026-12-03, 실제 robokeeper_control_MD1k 와 같게)
+- 목표각 수신 → |각| ≤ 80° 면 ±75°(각 한계)로 클램프하고 DEFEND. |각| > 80° 면 실제 로봇은 ValueError → FAULT(비활성, 운영자 재활성 필요). 심은 같은 FAULT 를 내고 다음 슛 배치 때 해제한다(`keeper.over_limit` 을 clamp 로 바꾸면 클램프).
+  MLP 구역 1·12 대표각이 ±82.5° 라 실제 로봇에서도 이 두 구역 명령은 FAULT 가 된다(실제 스택 쪽 확인 필요).
 - 마지막 목표각 뒤 2 s(recovery_duration_s) 가 지나면 RECOVERY: 0° 로 복귀(속도 = 최고 각속도 × return_rpm/target_rpm). |각| ≤ 1° 로 2 s(idle_duration_s) 정착하면 IDLE. 전이 판정은 50 Hz 폴링 틱.
 - 슛 종료 시 심이 따로 복귀 명령을 내지 않는다(예전 return_zero 제거). 대시보드 키퍼 칩에 상태(대기/방어/복귀 중/FAULT) 표시. 모델 점검: `python3 rk_sim/keeper.py`.
 

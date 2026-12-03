@@ -21,13 +21,12 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from rk_sim.evaluate import Geometry  # noqa: E402
-from rk_sim.runner import DEFAULT_COND, scene_params  # noqa: E402
 from rl.data import FCOL, chunks, load_chunk  # noqa: E402
 from rl.keeper_vec import KeeperVec  # noqa: E402
 
 G = 9.81
 STACK = 0.036
-GEO = Geometry(scene_params(DEFAULT_COND))
+GEO = Geometry(dict(floor_z=-0.21, pivot_height=0.26, body_width=0.55, body_length=2.30, ball_radius=0.105))   # runner.DEFAULT_COND.scene 값
 SIGMAS = (0.0, 0.025, 0.05)
 BIASES = (0.0, 0.0335)
 NMINS = (2, 3, 4)

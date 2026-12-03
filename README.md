@@ -22,11 +22,11 @@
 
 로봇 골키퍼는 골문 앞 피벗에 선 막대가 모터로 좌우로 돌아 공을 막는 장치입니다. 골문 양옆의 RoboSense Airy 라이다 2대가 공을 보고,
 인지·추적·구역 추론 스택이 목표각을 내면 모터가 그 각으로 돕니다. 공이 8.5 m 에서 15~31 m/s 로 날아오면 비행시간이 0.3~0.6 s 뿐이라,
-실기로는 슛 몇 백 번을 모으는 데도 며칠이 걸리고 조건을 통제하기 어렵습니다.
+실제로는 슛 몇 백 번을 모으는 데도 며칠이 걸리고 조건을 통제하기 어렵습니다.
 
-RoboKeeperSim 은 그 라이다 2대가 보는 것을 **실기 드라이버와 같은 형식의 ROS 2 토픽**(`/lidar1/points`, `/lidar2/points`, 조직화 96×900 PointCloud2)으로 내보내서,
-실기 스택을 **한 줄도 바꾸지 않고** 그 위에 돌립니다. 슛 수준·회전, 모션캡처 키커, 실기 모터 응답, bag 에서 잰 발행 타이밍이 들어 있고,
-시드 하나로 같은 슛을 다시 만들 수 있습니다. 목적은 두 가지입니다. 실기 스택의 폐루프 회귀 시험, 그리고 라이다 점군 → 키퍼 목표각 학습 모델의 데이터 생성과 강화학습 환경입니다.
+RoboKeeperSim 은 그 라이다 2대가 보는 것을 **실제 드라이버와 같은 형식의 ROS 2 토픽**(`/lidar1/points`, `/lidar2/points`, 조직화 96×900 PointCloud2)으로 내보내서,
+실제 스택을 **한 줄도 바꾸지 않고** 그 위에 돌립니다. 슛 수준·회전, 모션캡처 키커, 실제 모터 응답, bag 에서 잰 발행 타이밍이 들어 있고,
+시드 하나로 같은 슛을 다시 만들 수 있습니다. 목적은 두 가지입니다. 실제 스택의 폐루프 회귀 시험, 그리고 라이다 점군 → 키퍼 목표각 학습 모델의 데이터 생성과 강화학습 환경입니다.
 
 <p align="center">
   <img src="docs/images/goal.jpg" alt="골문 뒤 시점: 12 구역 선, 정답 구역(초록)과 명령 구역(보라), 키퍼 막대, 통과 예정점" width="100%">
@@ -59,12 +59,12 @@ chmod +x RoboKeeperSim-*-x86_64.AppImage
 
 ROS 2 Humble 이 깔려 있으면 토픽을 바로 내보내고 `/robokeeper/infer/target_angle_deg` 를 받습니다. 끄려면 `RKSIM_NO_ROS=1`.
 결과는 `~/RoboKeeperSim_results/`(`RKSIM_RESULTS`), 설정은 `~/.config/robokeepersim/` 에 남습니다.
-실기 스택 폐루프(`--stack`)는 같은 PC 에 빌드된 실기 워크스페이스가 있을 때 `RKSIM_WS=/path/to/ws` 로 위치를 줍니다.
+실제 스택 폐루프(`--stack`)는 같은 PC 에 빌드된 실제 워크스페이스가 있을 때 `RKSIM_WS=/path/to/ws` 로 위치를 줍니다.
 
 ## 센서
 
-라이다는 [RGL](https://github.com/RobotecAI/RobotecGPULidar)로 GPU 광선 추적을 합니다. 셀별 방향표, 발행 타이밍, 결손 패턴은 실기 bag 에서 추출했고,
-장착 위치는 실기 TF 값입니다. 느린 부분(레이캐스트 → 서브레이 strongest 선택 → 조직화 프레임)은 C++ 로 옮겨 두 센서를 실시간보다 빠르게 돌립니다.
+라이다는 [RGL](https://github.com/RobotecAI/RobotecGPULidar)로 GPU 광선 추적을 합니다. 셀별 방향표, 발행 타이밍, 결손 패턴은 실제 bag 에서 추출했고,
+장착 위치는 실제 TF 값입니다. 느린 부분(레이캐스트 → 서브레이 strongest 선택 → 조직화 프레임)은 C++ 로 옮겨 두 센서를 실시간보다 빠르게 돌립니다.
 
 | 항목 | 내용 |
 |---|---|
@@ -73,7 +73,7 @@ ROS 2 Humble 이 깔려 있으면 토픽을 바로 내보내고 `/robokeeper/inf
 | 타이밍 | bag 측정값: 발행 지연, 주기 지터, 앞 블록 결손(10 % 프레임), 뒤 블록 탈락 확률(`config/airy_timing.json`) |
 | 잡음·열화 | 거리 잡음, 입사각 컷, 세기 모델(임시), 서브레이 발산 0.20° × 7 |
 | 공 물리 | 중력, 공기 저항, 마그누스(감아차기·톱스핀·백스핀), 너클 흔들림, 바닥 반발·굴림, 몸통 충돌 반발. RK4 1 ms |
-| 키퍼 모터 | 실기 MD1K 응답 근사(데드타임 16 ms, 620°/s, 9000°/s², PD)와 실기 각도 사이클(±75° 클램프, 80° 초과 FAULT, 2 s 뒤 복귀) |
+| 키퍼 모터 | 실제 MD1K 응답 근사(데드타임 16 ms, 620°/s, 9000°/s², PD)와 실제 각도 사이클(±75° 클램프, 80° 초과 FAULT, 2 s 뒤 복귀) |
 
 ## 슛과 키커
 
@@ -82,8 +82,8 @@ ROS 2 Humble 이 깔려 있으면 토픽을 바로 내보내고 `/robokeeper/inf
 | 슛 수준 | 초등(15±2.5 m/s) · 고등(23±3) · 아마추어(24±3) · 프로(28±3) · 직접 지정, 표적 y ±1.25 m · 높이 0.25~1.8 m |
 | 회전 | 무회전 · 직선 · 감아차기 · 톱스핀 · 백스핀, 너클 흔들림, 무작위 풀 |
 | 키커 | CMU 모션캡처 킥 클립 6종, 좌우 반전, 키 1.66~1.90 m, 몸 방향 속임각 N(0, 6°), 도움닫기 시간, 캡슐 뼈대 점군(라벨 8) |
-| 배치 절차 | 실기와 같은 P1(8.5 m) 정지 3프레임 뒤 출발. 수동(배치 P → 킥 K) 또는 자동 연속(A) |
-| 키퍼 조종 | 실기 스택 MLP(ROS), 이상 응답(정답 구역 + 지연), 키보드 ±15° 수동 개입 |
+| 배치 절차 | 실제 로봇과 같은 P1(8.5 m) 정지 3프레임 뒤 출발. 수동(배치 P → 킥 K) 또는 자동 연속(A) |
+| 키퍼 조종 | 실제 스택 MLP(ROS), 이상 응답(정답 구역 + 지연), 키보드 ±15° 수동 개입 |
 
 지연별 차단 한계(8.5 m 직선 슛): 첫 명령 0.19 s 면 구석 83 km/h 까지, 0.10 s 면 108 km/h 까지 막습니다. 센서 발행 지연 때문에 어떤 모델도 첫 명령 0.07 s 아래로는 못 내려갑니다 ([근거](docs/shot_profiles.md)).
 
@@ -91,7 +91,7 @@ ROS 2 Humble 이 깔려 있으면 토픽을 바로 내보내고 `/robokeeper/inf
 
 | 모드 | 용도 |
 |---|---|
-| **개발** | 센서·실기 스택·키퍼 응답을 자유롭게 보며 디버깅. 조건을 바꾸면 바로 재시작. 시점 5종(슈터·옆·골 뒤·위·키커 중계), 배속 0.25~4× |
+| **개발** | 센서·실제 스택·키퍼 응답을 자유롭게 보며 디버깅. 조건을 바꾸면 바로 재시작. 시점 5종(슈터·옆·골 뒤·위·키커 중계), 배속 0.25~4× |
 | **시험** | 조건 1세트로 슛 N회를 쏘고 차단율·구역 일치·명령 지연·점 수를 채점해 PASS/FAIL 리포트. 조건은 잠기고 결과 폴더에 재현용 YAML 이 남음 |
 | **회귀** | `scenarios/` 의 YAML 을 차례로 실행. 화면 없이 실시간보다 빠르게, 실패가 하나라도 있으면 종료 코드 1 (CI 용) |
 
@@ -115,12 +115,12 @@ ROS 2 Humble 이 깔려 있으면 토픽을 바로 내보내고 `/robokeeper/inf
 
 | 토픽 | 내용 |
 |---|---|
-| `/lidar1/points`, `/lidar2/points` | Airy 조직화 점군 (실기 드라이버 형식) |
+| `/lidar1/points`, `/lidar2/points` | Airy 조직화 점군 (실제 드라이버 형식) |
 | `/lidar1/rslidar_packets_difop`, `/lidar2/...` | DIFOP 패킷 1 Hz |
 | `/tf_static` | 센서 장착 TF |
 | `/ground_truth/ball`, `/ground_truth/keeper_angle` | 공 위치, 키퍼각 정답 |
 | `/sim/events` | 배치·킥·통과·차단 이벤트 |
-| `/robokeeper/infer/target_angle_deg` (받음) | 실기 스택 목표각 → 키퍼 모터 모델 |
+| `/robokeeper/infer/target_angle_deg` (받음) | 실제 스택 목표각 → 키퍼 모터 모델 |
 
 ## 소스에서 실행
 
@@ -132,16 +132,16 @@ python3 tools/app.py                           # 앱
 python3 tools/run_regress.py scenarios/        # 헤드리스 회귀 → results/regress/<시각>/report.md
 ```
 
-RGL 과 Godot 은 저장소에 없어서 따로 받아 `third_party/` 에 넣습니다. 받는 곳, 실기 스택 폐루프, AppImage 빌드, 세부 동작은 [개발 문서](docs/DEVELOPMENT.md)를 보세요.
+RGL 과 Godot 은 저장소에 없어서 따로 받아 `third_party/` 에 넣습니다. 받는 곳, 실제 스택 폐루프, AppImage 빌드, 세부 동작은 [개발 문서](docs/DEVELOPMENT.md)를 보세요.
 
 ## 문서
 
 | 문서 | 내용 |
 |---|---|
-| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 설치, 제3자 자료, 실기 스택 연동, AppImage 빌드, 구성 |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 설치, 제3자 자료, 실제 스택 연동, AppImage 빌드, 구성 |
 | [docs/sensing_timing.md](docs/sensing_timing.md) | 중첩 관측의 시간 일관성, 배속, 실측 타이밍 프로파일 |
 | [docs/sensing_fix_validation.md](docs/sensing_fix_validation.md) | 센싱 1~4번 수정 결과와 CPU/GPU 검증 방법 |
-| [docs/sim_status_20261202.md](docs/sim_status_20261202.md) | 구성과 검증 현황, 실기 bag 대비 측정 |
+| [docs/sim_status_20261202.md](docs/sim_status_20261202.md) | 구성과 검증 현황, 실제 bag 대비 측정 |
 | [docs/app_ui.md](docs/app_ui.md) | 앱 UI, 키퍼 각도 사이클, 성능 메모 |
 | [docs/shot_profiles.md](docs/shot_profiles.md) | 슛 수준·회전 프로파일, 지연별 차단 한계 |
 | [docs/kicker_mocap.md](docs/kicker_mocap.md) | 키커 모션캡처 |
@@ -152,4 +152,4 @@ RGL 과 Godot 은 저장소에 없어서 따로 받아 `third_party/` 에 넣습
 
 Copyright (c) 2026 RoboKeeperSim authors. All rights reserved. 코드는 참고용으로 공개하며, 사용·수정·배포하려면 저작권자의 서면 허락이 필요합니다.
 함께 쓰는 제3자 구성요소(RGL, Godot, Pretendard, Font Awesome, Python 패키지)와 CMU 모션캡처 데이터는 각자의 라이선스를 따릅니다 ([THIRD_PARTY.md](packaging/THIRD_PARTY.md)).
-실기 ROS 2 스택과 bag 은 포함하지 않습니다.
+실제 ROS 2 스택과 bag 은 포함하지 않습니다.

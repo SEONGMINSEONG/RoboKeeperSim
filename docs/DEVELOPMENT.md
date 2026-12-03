@@ -1,6 +1,6 @@
 # 개발 문서
 
-소스에서 실행하기, 제3자 자료, 실기 스택 연동, AppImage 빌드, 구성. 처음이라면 [README](../README.md)부터 보세요.
+소스에서 실행하기, 제3자 자료, 실제 스택 연동, AppImage 빌드, 구성. 처음이라면 [README](../README.md)부터 보세요.
 
 ## 설치 (소스)
 
@@ -41,17 +41,17 @@ python3 tools/app.py --no-ros --selftest results/selftest   # UI 자체 시험 +
 
 옵션: `--window 1500x900`, `--shot 경로 --shot-delay 초`(화면 저장 뒤 종료), `--view N`, `--max-fps`.
 
-### 실기 스택 폐루프
+### 실제 스택 폐루프
 
-실기 워크스페이스(비공개)가 같은 PC 에 빌드돼 있을 때:
+실제 워크스페이스(비공개)가 같은 PC 에 빌드돼 있을 때:
 
 ```bash
 source /opt/ros/humble/setup.bash && source /path/to/ws/install/setup.bash
-python3 tools/app.py --mode dev                        # ROS 탭에서 실기 스택 시작, 또는
-python3 tools/run_regress.py scenarios/ --ros --stack  # 회귀를 실기 스택 MLP 가 키퍼를 조종하는 상태로
+python3 tools/app.py --mode dev                        # ROS 탭에서 실제 스택 시작, 또는
+python3 tools/run_regress.py scenarios/ --ros --stack  # 회귀를 실제 스택 MLP 가 키퍼를 조종하는 상태로
 ```
 
-`launch/sim_stack.launch.py` 가 실기 스택의 서브셋(TF, 교차 발행, 타이밍 모니터, 인지, 레코더, MLP)을 띄웁니다. 드라이버·PTP·모터·UI 노드는 제외합니다.
+`launch/sim_stack.launch.py` 가 실제 스택의 서브셋(TF, 교차 발행, 타이밍 모니터, 인지, 레코더, MLP)을 띄웁니다. 드라이버·PTP·모터·UI 노드는 제외합니다.
 워크스페이스 위치는 `RKSIM_WS` 로 줍니다(기본: 상위 폴더의 `Robokeeper_ws`). 레코더는 GUI 노드 안에 있어 `QT_QPA_PLATFORM=offscreen` 으로 띄웁니다.
 
 ## AppImage 빌드
@@ -71,7 +71,7 @@ cpp/airy_core.cpp          C++ 핫패스: RGL 레이캐스트 + 서브레이 str
 rk_sim/airy.py             AiryPattern(셀별 방향표), AirySensor(backend auto|cpp|python), AiryFrame
 rk_sim/scene.py            실내·골대·몸통·공·키커 메시 (개체 ID: FLOOR 1 CEILING 2 WALL 3 GOAL 4 BODY 5 BALL 6 PROP 7 KICKER 8)
 rk_sim/ball.py             공 물리 (RK4, 항력, 마그누스, 너클, 바운드/굴림), solve_shot(표적 → 초속)
-rk_sim/keeper.py           MD1K 응답 모델 + 실기 각도 사이클 (±75°, 80° 초과 FAULT, 복귀)
+rk_sim/keeper.py           MD1K 응답 모델 + 실제 각도 사이클 (±75°, 80° 초과 FAULT, 복귀)
 rk_sim/shots.py            슛 수준·회전 프로파일
 rk_sim/mocap.py            CMU 모캡 키커 (assets/mocap/cmu)
 rk_sim/engine.py           센서 2대 + 씬 + 공 + 키퍼를 시간 순으로 진행
@@ -86,9 +86,9 @@ config/                    Airy 방향표(npz)·타이밍(json)
 packaging/                 AppImage 빌드, AppRun, 아이콘, 제3자 고지
 ```
 
-## 실기 값을 기다리는 임시 값
+## 실제 값을 기다리는 임시 값
 
 - 세기(intensity) 모델: 미보정. 거리·기하는 bag 과 맞췄으나 세기는 임시 곡선.
 - 키퍼 모터 매개변수: 무부하 실측 근사. 부하 장착 실측(수신 → ±2° 중앙값 318 ms)보다 약간 빠름.
 - 바닥 z −0.21 m, 골대 깊이 1.8 m, lidar2 피치: 가정값. 공 받침대 높이와 모캡 발 높이 불일치.
-- 실기 스택 발견 사항: MLP 구역 1·12 대표각 ±82° 가 모터 노드 FAULT 기준(80°)을 넘음 (실기 미수정, 심은 그대로 재현).
+- 실제 스택 발견 사항: MLP 구역 1·12 대표각 ±82° 가 모터 노드 FAULT 기준(80°)을 넘음 (실제 미수정, 심은 그대로 재현).
