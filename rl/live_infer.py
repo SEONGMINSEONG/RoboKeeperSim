@@ -740,8 +740,11 @@ def run_ros(a, perc, brain):
         ex.shutdown()
         node.destroy_node()
         rclpy.shutdown()
+        q.cancel_join_thread()                 # 그림 프로세스가 먼저 닫혀도 남은 큐 때문에 종료가 멈추지 않게
         if vp is not None:
             vp.join(timeout=5)
+            if vp.is_alive():
+                vp.terminate()
     R_ = S['results']
     L = {k: np.array(lat[k]) * 1000 for k in STAGES if lat[k]}
     summ = dict(source='ros', profile=a.profile, policy=a.policy, frames=S['n_frames'], n=len(R_),
