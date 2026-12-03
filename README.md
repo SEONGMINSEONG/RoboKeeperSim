@@ -139,6 +139,8 @@ RGL 과 Godot 은 저장소에 없어서 따로 받아 `third_party/` 에 넣습
 | 문서 | 내용 |
 |---|---|
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 설치, 제3자 자료, 실기 스택 연동, AppImage 빌드, 구성 |
+| [docs/sensing_timing.md](docs/sensing_timing.md) | 중첩 관측의 시간 일관성, 배속, 실측 타이밍 프로파일 |
+| [docs/sensing_fix_validation.md](docs/sensing_fix_validation.md) | 센싱 1~4번 수정 결과와 CPU/GPU 검증 방법 |
 | [docs/sim_status_20261202.md](docs/sim_status_20261202.md) | 구성과 검증 현황, 실기 bag 대비 측정 |
 | [docs/app_ui.md](docs/app_ui.md) | 앱 UI, 키퍼 각도 사이클, 성능 메모 |
 | [docs/shot_profiles.md](docs/shot_profiles.md) | 슛 수준·회전 프로파일, 지연별 차단 한계 |

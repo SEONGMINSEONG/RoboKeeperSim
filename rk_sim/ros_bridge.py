@@ -31,15 +31,31 @@ FIELDS = [PointField(name='x', offset=0, datatype=PointField.FLOAT32, count=1),
 
 
 def to_stamp(t):
+    t = float(t)
+    if not np.isfinite(t):
+        raise ValueError('ROS timestamp must be finite')
     sec = int(np.floor(t))
+    carry, nanosec = divmod(int(round((t - sec) * 1e9)), 1_000_000_000)
     from builtin_interfaces.msg import Time
-    return Time(sec=sec, nanosec=int(round((t - sec) * 1e9)))
+    return Time(sec=sec + carry, nanosec=nanosec)
 
 
-def frame_to_msg(fr, t_header):
-    """AiryFrame → PointCloud2. 점별 timestamp 는 (프레임 상대시각 + t_header) 로 다시 쓴다."""
+def frame_to_msg(fr, t_header, rate_scale=1.0, time_mapper=None):
+    """AiryFrame → PointCloud2, preserving acquisition time in the header clock.
+
+    Point timestamps are absolute simulation acquisition times, even when the
+    header is jittered or shifted after missing blocks. Scale their offsets as
+    well as the header. A mapper also preserves earlier clock segments when a
+    speed change occurs during acquisition or publication waiting.
+    """
+    rate_scale = float(rate_scale)
+    if not np.isfinite(rate_scale) or rate_scale <= 0.0:
+        raise ValueError('rate_scale must be finite and positive')
     arr = fr.to_structured()                       # 결손 행 제거됨 (height 859~900)
-    arr['timestamp'] = arr['timestamp'] - fr.t_header + t_header
+    if time_mapper is None:
+        arr['timestamp'] = (arr['timestamp'] - fr.t_header) / rate_scale + t_header
+    else:
+        arr['timestamp'] = time_mapper(arr['timestamp'])
     msg = PointCloud2()
     msg.header.stamp = to_stamp(t_header)
     msg.header.frame_id = fr.frame_id
@@ -69,7 +85,7 @@ class SimBridge(Node):
             tf_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.pub_tf = self.create_publisher(TFMessage, '/tf_static', tf_qos)
         self.target_sign = target_sign
-        self.sub_target = self.create_subscription(Float64, '/robokeeper/infer/target_angle_deg', lambda m: self.on_target(m), 10)   # 늦게 바꿔 끼울 수 있게(roslink)
+        self.sub_target = self.create_subscription(Float64, '/robokeeper/infer/target_angle_deg', self._receive_target, 10)
         # 실기 레코더(SensorReadiness)가 요구하는 DIFOP 패킷: 1248 B, 헤더/꼬리/동기 상태/시각. 1 Hz, latched.
         self.publish_difop = publish_difop
         if publish_difop:
@@ -80,15 +96,28 @@ class SimBridge(Node):
             self.pub_difop = {k: self.create_publisher(RslidarPacket, f'/{k}/rslidar_packets_difop', difop_qos) for k in topics}
             self._difop_next = 0.0
         self.realtime = realtime
-        self.rate_scale = rate_scale
         self.t_wall0 = None
         self.t_sim0 = None
+        self._time_segments = []
+        self._pause_intervals = []
+        self.paused = False
+        self.rate_scale = rate_scale
         self.n_pub = {k: 0 for k in topics}
         # 대기 중 콜백 처리 방법. 다른 노드와 함께 돌릴 때는 executor.spin_once 로 바꿔 끼운다(run_batch 참고).
         self.spin = lambda timeout: rclpy.spin_once(self, timeout_sec=timeout)
+        self._previous_observation_hook = getattr(engine, 'before_observation', None)
+        self._observation_hook = self.before_observation
+        engine.before_observation = self._observation_hook
+
+    def _receive_target(self, msg):
+        # RosLink replaces on_target, so the subscription itself owns the gate.
+        if not self.paused:
+            self.on_target(msg)
 
     def on_target(self, msg):
         """MLP 목표각(모터각) 수신. 명령 시각은 '수신 벽시계'를 시뮬 시각으로 바꿔 쓴다(엔진이 프레임을 앞서 계산하므로)."""
+        if self.paused:
+            return
         ang = self.target_sign * float(msg.data)
         t_cmd = self.sim_time_for(time.time())
         self.engine.command_keeper(ang, t_cmd=t_cmd)
@@ -100,11 +129,91 @@ class SimBridge(Node):
         self.pub_events.publish(m)
 
     def wall_time_for(self, t_sim):
-        """시뮬 시각 → 발행 header 시각. 실시간이면 시작 시점 정렬된 벽시계."""
+        """Simulation acquisition time → wall time, including speed changes."""
+        value = np.asarray(t_sim, dtype=float)
         if self.t_wall0 is None:
             self.t_wall0 = time.time()
-            self.t_sim0 = t_sim
-        return self.t_wall0 + (t_sim - self.t_sim0) / self.rate_scale
+            self.t_sim0 = float(value.flat[0])
+            self._time_segments.append((self.t_sim0, self.t_wall0, self.rate_scale))
+        segments = self._time_segments
+        starts = np.array([s[0] for s in segments])
+        # A frozen boundary was already acquired before the pause. Only times
+        # strictly after it use the resumed wall clock; old overlaps keep stamps.
+        idx = np.maximum(np.searchsorted(starts, value, side='left') - 1, 0)
+        sim0 = np.array([s[0] for s in segments])[idx]
+        wall0 = np.array([s[1] for s in segments])[idx]
+        scale = np.array([s[2] for s in segments])[idx]
+        result = wall0 + (value - sim0) / scale
+        return float(result) if value.ndim == 0 else result
+
+    @property
+    def rate_scale(self):
+        return self._rate_scale
+
+    @rate_scale.setter
+    def rate_scale(self, value):
+        value = float(value)
+        if not np.isfinite(value) or value <= 0.0:
+            raise ValueError('rate_scale must be finite and positive')
+        if getattr(self, '_rate_scale', None) == value:
+            return
+        if getattr(self, 't_wall0', None) is not None and not self.paused:
+            # Anchor both clocks at the change, preserving previously acquired
+            # timestamps rather than retroactively scaling the entire session.
+            now = time.time()
+            sim_now = self.sim_time_for(now)
+            self.t_wall0, self.t_sim0 = now, sim_now
+            self._time_segments.append((sim_now, now, value))
+        self._rate_scale = value
+
+    def set_paused(self, on):
+        """Freeze receipt time at physical state, preserving acquired clock history."""
+        on = bool(on)
+        if on == self.paused:
+            return
+        now = time.time()
+        if on:
+            frozen = float(getattr(self.engine, 'physics_time', self.engine.t))
+            self.wall_time_for(frozen)
+            self._pause_intervals.append([now, None, frozen])
+        else:
+            interval = self._pause_intervals[-1]
+            interval[1] = now
+            frozen = interval[2]
+            # Rate changes during publication waits may have planned an anchor
+            # beyond physical time. Those times have not been acquired: discard
+            # their mapping before appending the resumed physical boundary.
+            history = [s for s in self._time_segments if s[0] < frozen]
+            if not history:
+                sim0, wall0, scale = self._time_segments[0]
+                history = [(frozen, wall0 + (frozen - sim0) / scale, scale)]
+            self._time_segments = history
+            self._time_segments.append((frozen, now, self.rate_scale))
+            self.t_sim0, self.t_wall0 = frozen, now
+        self.paused = on
+
+    def pace_to(self, t_sim):
+        """Wait before acquisition/publication while receiving target commands."""
+        if not self.realtime or self.paused:
+            return
+        while rclpy.ok():
+            dt = self.wall_time_for(t_sim) - time.time()
+            if dt <= 0.0:
+                break
+            self.spin(min(dt, 0.002))
+
+    def before_observation(self, t_sim):
+        """Engine hook: never receive new commands during a historical query."""
+        if self.paused or t_sim < getattr(self.engine, 'physics_time', self.engine.t) - 1e-12:
+            return
+        self.pace_to(t_sim)
+        if rclpy.ok():
+            self.spin(0.0)
+
+    def destroy_node(self):
+        if getattr(self.engine, 'before_observation', None) is self._observation_hook:
+            self.engine.before_observation = self._previous_observation_hook
+        return super().destroy_node()
 
     def maybe_publish_difop(self):
         if not self.publish_difop:
@@ -132,7 +241,13 @@ class SimBridge(Node):
     def sim_time_for(self, t_wall):
         if self.t_wall0 is None:
             return self.engine.t
-        return self.t_sim0 + (t_wall - self.t_wall0) * self.rate_scale
+        for start, stop, frozen in reversed(self._pause_intervals):
+            if t_wall >= start and (stop is None or t_wall <= stop):
+                return frozen
+        segments = self._time_segments
+        idx = max(np.searchsorted([s[1] for s in segments], t_wall, side='right') - 1, 0)
+        sim0, wall0, scale = segments[idx]
+        return sim0 + (t_wall - wall0) * scale
 
     def publish_static_tf(self):
         tfm = TFMessage()
@@ -149,26 +264,21 @@ class SimBridge(Node):
         self.pub_tf.publish(tfm)
 
     def on_frame(self, key, fr):
-        t_hdr = self.wall_time_for(fr.t_header)
         if self.realtime:
             # 실기 드라이버 발행 시점(헤더 + ~117 ms, bag 측정)까지 기다린다
-            t_emit = (self.wall_time_for(fr.t_emit) if fr.t_emit is not None
-                      else t_hdr + fr.xyz.shape[0] * self.engine.sensors[key].p.block_dt / self.rate_scale)
-            # 기다리는 동안에도 콜백(목표각)을 받아 도착 시각을 정확히 남긴다
-            while True:
-                dt = t_emit - time.time()
-                if dt <= 0:
-                    break
-                self.spin(min(dt, 0.002))
+            t_emit = (fr.t_emit if fr.t_emit is not None else
+                      fr.t_start + fr.xyz.shape[0] * self.engine.sensors[key].p.block_dt)
+            self.pace_to(t_emit)
         if not rclpy.ok():
             return
+        t_hdr = self.wall_time_for(fr.t_header)
         self.maybe_publish_difop()
-        self.pubs[key].publish(frame_to_msg(fr, t_hdr))
+        self.pubs[key].publish(frame_to_msg(fr, t_hdr, rate_scale=self.rate_scale, time_mapper=self.wall_time_for))
         self.n_pub[key] += 1
         gt = self.engine.ground_truth(fr.t_start)
         if 'ball_center' in gt:
             p = PointStamped()
-            p.header.stamp = to_stamp(t_hdr)
+            p.header.stamp = to_stamp(self.wall_time_for(gt.get('t', fr.t_start)))
             p.header.frame_id = 'base_link'
             p.point.x, p.point.y, p.point.z = gt['ball_center']
             self.pub_gt_ball.publish(p)

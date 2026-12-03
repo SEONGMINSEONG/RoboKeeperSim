@@ -31,7 +31,8 @@ DEFAULT_COND = dict(
     keeper=dict(source='auto', ideal_delay=0.15, ideal_err=0,
                 dead_time=0.016, v_max=620.0, a_max=9000.0, limit=75.0, over_limit='fault',
                 recovery_s=2.0, settle_s=2.0, tolerance=1.0, target_rpm=3000, return_rpm=3000),
-    sensor=dict(beam_div=0.2, n_sub=7, range_noise=0.01, chunk=15, timing=True, dropout_deg=80.0,
+    sensor=dict(beam_div=0.2, n_sub=7, range_noise=0.01, chunk=15, timing=True,
+                timing_profile='historical_20261110', dropout_deg=80.0,
                 lidar1=True, lidar2=True),
     scene=dict(floor_z=-0.21, goal_x=-0.10, goal_width=2.90, goal_height=1.95, goal_depth=1.8, body_width=0.55,
                body_length=2.30, pivot_height=0.26, ball_radius=0.105, platform=False, rails=False,
@@ -74,7 +75,8 @@ def make_engine(cond, seed=0):
     s = c['sensor']
     kw = dict(chunk_blocks=int(s['chunk']), range_noise_sd=float(s['range_noise']), beam_div_deg=float(s['beam_div']),
               n_subrays=int(s['n_sub']), dropout_incident_deg=float(s['dropout_deg']))
-    eng = Engine(PATTERN, scene_params=scene_params(c), sensor_kw=kw, timing_enabled=bool(s['timing']), keeper=keeper, seed=seed)
+    eng = Engine(PATTERN, scene_params=scene_params(c), sensor_kw=kw, timing_enabled=bool(s['timing']),
+                 timing_profile=s.get('timing_profile', 'historical_20261110'), keeper=keeper, seed=seed)
     eng.remove_ball()
     eng.scene.set_keeper_angle(eng.keeper.angle)       # 실기 영점(0°)에서 시작
     return eng
@@ -116,7 +118,7 @@ class ShotSequencer:
         self._orig_update(t_abs)
         r = self.rec
         if r is not None and not r.done and r.keeper_at_cross is None and t_abs >= r.t_cross:
-            r.keeper_at_cross = float(self.e.scene.keeper_angle)
+            r.keeper_at_cross = float(self.e.ground_truth(r.t_cross)['keeper_angle_deg'])
             r.blocked, r.clearance = self.geo.blocked(r.plan['cross'][1], r.plan['cross'][2], r.keeper_at_cross)
             self.log(f'슛 #{r.id} 통과: 키퍼 {r.keeper_at_cross:+.1f}° → {"차단" if r.blocked else "실점"} ({"겹침" if r.blocked else "빗나감"} {abs(r.clearance):.3f} m)'
                      + (f' · 명령 구역 {r.row()["zone_at_cross"]}' if r.cmds else ' · 명령 없음'))
@@ -256,7 +258,9 @@ class ShotSequencer:
         if self.kicker is not None:
             plan['kicker'] = dict(clip=self.kicker['clip'], foot=self.kicker['foot'], height=round(self.kicker['height'], 2),
                                   deceive_deg=round(self.kicker['deceive_deg'], 1))
-        t0 = self.e.next_event_time()
+        # The next scan may overlap already acquired history. Launching there
+        # would retroactively insert a moving ball into an earlier observation.
+        t0 = self.e.t
         self.e.launch_ball(self.placed, plan['vel'], plan.get('spin_vec', (0, 0, plan['spin'])), t0=t0, knuckle=plan.get('knuckle'))
         self.rec = ShotRecord(self.n_done, plan, t0, self.geo)
         self.rec.p1_ready = self.ready_seen
@@ -266,6 +270,17 @@ class ShotSequencer:
         self.t_next = self.rec.t_cross + float(self.c['shot']['settle'])
         src = self.effective_source()
         self._ideal_at = t0 + float(self.c['keeper']['ideal_delay']) if src == 'ideal' else None
+        if self._ideal_at is not None:
+            record, due = self.rec, self._ideal_at
+
+            def ideal_command():
+                if self.rec is record and not record.done:
+                    self._ideal_at = None
+                    if self.effective_source() == 'ideal':
+                        zone = int(np.clip(record.gt_zone + int(self.c['keeper']['ideal_err']), 1, 12))
+                        self.on_cmd(due, ZONE_ANGLE[zone], 'ideal')
+
+            self.e.schedule(due, ideal_command)
         self.placed = None
         self.log(f'슛 #{self.rec.id} 킥 {plan["label"]} {plan["speed"]:.1f} m/s → 통과 (y {plan["cross"][1]:+.2f}, z {plan["cross"][2] - self.geo.floor_z:.2f}) 구역 {self.rec.gt_zone} ({self.rec.gt_angle:+.1f}°), {plan["t_cross"]:.2f} s'
                  + (f' · 너클 편차 {np.hypot(plan["cross"][1] - plan["aim"][1], plan["cross"][2] - plan["aim"][2]):.2f} m' if plan.get('knuckle') else ''))
@@ -301,10 +316,6 @@ class ShotSequencer:
 
     def tick(self):
         t = self.e.t
-        if self._ideal_at is not None and t >= self._ideal_at:
-            self._ideal_at = None
-            z = int(np.clip(self.rec.gt_zone + int(self.c['keeper']['ideal_err']), 1, 12))
-            self.on_cmd(t, ZONE_ANGLE[z], 'ideal')
         b = self.e.ball
         if b is not None and self.phase == 'flight' and self.rec is not None and not self.rec.done and b.hits and not self.rec.contact:
             self.rec.contact = True

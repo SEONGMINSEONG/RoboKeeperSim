@@ -32,7 +32,8 @@ from rk_sim import ball as ballmod, scene as sc  # noqa: E402
 
 
 def setup_engine(cfg, pattern):
-    eng = Engine(pattern, scene_params=cfg.get('scene'), sensor_kw=cfg.get('sensor'), seed=int(cfg.get('seed', 0)))
+    eng = Engine(pattern, scene_params=cfg.get('scene'), sensor_kw=cfg.get('sensor'),
+                 timing_profile=cfg.get('timing_profile'), seed=int(cfg.get('seed', 0)))
     b = cfg.get('ball') or {}
     mode = b.get('mode', 'static')
     plan = dict(mode=mode)
@@ -66,27 +67,35 @@ def main():
     ap.add_argument('--ros', action='store_true')
     ap.add_argument('--tf', action='store_true', help='/tf_static 도 발행')
     ap.add_argument('--rate', type=float, default=1.0, help='실시간 배속 (ROS 모드)')
+    from rk_sim.timing import AVAILABLE_PROFILES
+    ap.add_argument('--timing-profile', choices=AVAILABLE_PROFILES, default=None)
     ap.add_argument('--save', default=None, help='프레임·정답을 npz 로 저장 (헤드리스)')
     ap.add_argument('--duration', type=float, default=None)
     ap.add_argument('--godot', action='store_true', help='Godot 뷰어 창 (헤드리스 모드는 실시간으로 페이싱)')
     args = ap.parse_args()
     cfg = yaml.safe_load(open(args.scenario)) or {}
+    if args.timing_profile is not None:
+        cfg['timing_profile'] = args.timing_profile
     duration = args.duration or float(cfg.get('duration', 3.0))
     eng, plan = setup_engine(cfg, args.pattern)
     print('plan:', json.dumps(plan))
     keeper_cmds = sorted([(float(t), float(a)) for t, a in (cfg.get('keeper', {}) or {}).get('commands', [])])
     launched = plan['mode'] != 'shot'
 
-    def maybe_script(t_now):
+    def launch_script():
         nonlocal launched
-        if not launched and t_now >= plan['t_launch']:
+        if not launched:
             eng.launch_ball(plan['pos'], plan['vel'], (0, 0, plan['spin_z']), t0=plan['t_launch'])
             launched = True
             if node is not None:
                 node.publish_event('launch', dict(plan=plan, t_launch_wall=node.wall_time_for(plan['t_launch'])))
-        while keeper_cmds and keeper_cmds[0][0] <= t_now:
-            t, a = keeper_cmds.pop(0)
-            eng.command_keeper(a, t_cmd=t)
+
+    # Register before capturing a frame: scans overlap, so waiting for a later
+    # frame's start to dispatch scripts can put commands into acquired history.
+    if not launched:
+        eng.schedule(plan['t_launch'], launch_script)
+    for t, angle in keeper_cmds:
+        eng.schedule(t, lambda t=t, angle=angle: eng.command_keeper(angle, t_cmd=t))
 
     saved = dict(frames=[], gt=[])
     node = None
@@ -105,7 +114,6 @@ def main():
             if node.publish_tf:
                 node.publish_static_tf()
             while rclpy.ok() and eng.next_event_time() < t_end:
-                maybe_script(eng.next_event_time())
                 key, fr = eng.step_to_next_frame()
                 node.on_frame(key, fr)
                 rclpy.spin_once(node, timeout_sec=0.0)
@@ -122,7 +130,6 @@ def main():
         t0 = time.time()
         n = 0
         while eng.next_event_time() < duration:
-            maybe_script(eng.next_event_time())
             key, fr = eng.step_to_next_frame()
             n += 1
             if viewer is not None:

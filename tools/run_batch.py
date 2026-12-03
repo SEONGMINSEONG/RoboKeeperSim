@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 from rk_sim.engine import Engine  # noqa: E402
 from rk_sim import ball as ballmod  # noqa: E402
+from rk_sim.timing import AVAILABLE_PROFILES  # noqa: E402
 
 
 def main():
@@ -26,6 +27,7 @@ def main():
     ap.add_argument('--n', type=int, default=10)
     ap.add_argument('--out', required=True)
     ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--timing-profile', choices=AVAILABLE_PROFILES, default=None)
     ap.add_argument('--pattern', default=str(ROOT / 'config' / 'airy_pattern.npz'))
     ap.add_argument('--hold', type=float, default=3.0, help='P1 정지 시간 [s]')
     ap.add_argument('--settle', type=float, default=3.5, help='골라인 통과 뒤 대기 [s] (레코더 2 s 타임아웃 + 1 s 리셋)')
@@ -42,7 +44,7 @@ def main():
     from record_topics import Rec
 
     rng = np.random.default_rng(args.seed)
-    eng = Engine(args.pattern, seed=args.seed)
+    eng = Engine(args.pattern, seed=args.seed, timing_profile=args.timing_profile)
     floor_z = eng.scene.p['floor_z']
     goal_x = 0.0
     if args.targets:
@@ -89,7 +91,7 @@ def main():
             shot_text[0] = f'#{i} 표적 y {ty:+.2f} h {th:.2f} v {sp:.1f}'
             node.publish_event('shot_place', dict(shot_id=i, plan=plan))
             run_until(eng.t + args.hold)
-            t_launch = eng.next_event_time()
+            t_launch = eng.t
             plan['t_launch'] = t_launch
             eng.launch_ball(p1, r['vel'], (0, 0, 0), t0=t_launch)
             node.publish_event('launch', dict(shot_id=i, plan=plan, t_launch_wall=node.wall_time_for(t_launch)))
