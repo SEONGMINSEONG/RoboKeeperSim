@@ -108,7 +108,11 @@ ROS 2 Humble 이 깔려 있으면 토픽을 바로 내보내고 `/robokeeper/inf
 통과점(y, z)·통과 시각·정답 구역, 키퍼각, 단계(hold / runup / flight), 슛 조건(수준·속도·회전·키커 클립·속임각)이 슛별 CSV 와 이벤트에 남습니다.
 
 - `rl/gen_shots.py` 슛 점군 시퀀스 대량 생성(키퍼는 정답과 무관하게 움직여 라벨 누출을 막음), `rl/oracle.py` 탄도 피팅 오라클(차단율 상한),
-  `rl/perc.py` 레인지 이미지 공 검출 모델. 진행 중인 실험 코드입니다.
+  `rl/perc.py` 레인지 이미지 공 검출 모델, `rl/track.py` 통과점 예측, `rl/decide.py` 결정층(PPO). 진행 중인 실험 코드입니다.
+- `rl/live_infer.py` 학습한 가중치로 심을 닫힌 고리로 돌리며 추론 과정을 실시간으로 보여 줍니다(ROS 없음). 가중치 4개
+  (`perc_best.pt`, `track.pt`, `ppo.pt`, `bg.npz`)를 `results/rl/models/` 에 두고 `python3 rl/live_infer.py` (q 끝, space 멈춤).
+  `--source ros` 를 주면 같은 추론이 토픽(`/lidar1/points`, `/lidar2/points` → `/robokeeper/infer/target_angle_deg`)으로 붙어
+  AppImage(ROS 모드)나 실제 장비를 조종합니다. 실제 장비는 `--profile real` (먼저 `--no-publish` 로 관찰만 권장).
 - 모델 설계와 검토: [모델 제안 v2](docs/e2e_model_proposal.md)(하이브리드·결정층), [Self-play RL 계획](docs/selfplay_rl_plan.md).
 
 ## 주요 토픽
