@@ -9,16 +9,24 @@
 """
 import argparse, json, math
 
-PIVOT_Z_BASE = -0.21 + 0.26        # 바닥 -0.21 + 피벗 높이 0.26 (scene DEFAULT_PARAMS)
+PIVOT_HEIGHT = 0.26
 BODY_HALF_W = 0.55 / 2
 BODY_BELOW = 0.26                   # 피벗 아래로 뻗은 길이(바닥까지)
 BODY_ABOVE = 2.30 - 0.26
 BALL_R = 0.105
 
 
-def screen_angle_deg(y, z_base):
+def floor_z_from_plan(plan):
+    # Unmarked recordings predate the floor/base registration correction.
+    floor_z = float(plan.get('floor_z', -0.21))
+    if not math.isfinite(floor_z):
+        raise ValueError('Recorded floor_z must be finite')
+    return floor_z
+
+
+def screen_angle_deg(y, z_base, floor_z=-0.21):
     """피벗에서 본 (y, z) 의 수직 기준 각. + = +y."""
-    return math.degrees(math.atan2(y, z_base - PIVOT_Z_BASE))
+    return math.degrees(math.atan2(y, z_base - (floor_z + PIVOT_HEIGHT)))
 
 
 def zone_of(angle):
@@ -26,15 +34,17 @@ def zone_of(angle):
     return 6 - int(a // 15) if a >= 0 else 7 + int((-a) // 15)
 
 
-def blocked(y, z_base, keeper_screen_deg):
+def blocked(y, z_base, keeper_screen_deg, floor_z=-0.21, ball_radius=BALL_R):
     """몸통(폭 0.55, 피벗 아래 0.26·위 2.04) 을 화면각만큼 돌렸을 때 공 원(r 0.105) 과 겹치면 True."""
+    if not math.isfinite(ball_radius) or ball_radius <= 0:
+        raise ValueError('Recorded ball_radius must be finite and positive')
     th = math.radians(keeper_screen_deg)
-    dy, dz = y, z_base - PIVOT_Z_BASE
+    dy, dz = y, z_base - (floor_z + PIVOT_HEIGHT)
     s = dy * math.sin(th) + dz * math.cos(th)         # 몸통 축 방향 성분
     w = dy * math.cos(th) - dz * math.sin(th)         # 축에 수직 성분
     ds = max(-BODY_BELOW - s, s - BODY_ABOVE, 0.0)
     dw = max(abs(w) - BODY_HALF_W, 0.0)
-    return math.hypot(ds, dw) <= BALL_R, dict(s=s, w=w, clearance=math.hypot(ds, dw) - BALL_R)
+    return math.hypot(ds, dw) <= ball_radius, dict(s=s, w=w, clearance=math.hypot(ds, dw) - ball_radius)
 
 
 def main():
@@ -48,12 +58,13 @@ def main():
     if launch is None:
         raise SystemExit('launch 이벤트가 없다 (run_sim --ros 로 슛 시나리오를 돌렸는지 확인)')
     plan = launch['plan']
+    floor_z = floor_z_from_plan(plan)
     t_launch_wall = launch.get('t_launch_wall') or launch['t_wall']   # 브리지가 계산한 벽시계 출발 시각
     cross = plan.get('cross')
     t_cross_wall = t_launch_wall + plan['t_cross'] if 't_cross' in plan else None
     out = dict(plan=plan)
     if cross:
-        gt_angle = screen_angle_deg(cross[1], cross[2])
+        gt_angle = screen_angle_deg(cross[1], cross[2], floor_z)
         out['gt'] = dict(cross_y=cross[1], cross_z=cross[2], screen_angle_deg=gt_angle, zone=zone_of(gt_angle))
     # 키퍼 각 시계열 (벽시계)
     keeper = [(r['t_wall'], r['deg']) for r in recs if r['kind'] == 'gt_keeper']
@@ -94,7 +105,7 @@ def main():
     # 통과 순간 키퍼각과 차단
     if t_cross_wall is not None and keeper:
         k_at = min(keeper, key=lambda kv: abs(kv[0] - t_cross_wall))
-        is_blk, geo = blocked(cross[1], cross[2], k_at[1])
+        is_blk, geo = blocked(cross[1], cross[2], k_at[1], floor_z, float(plan.get('ball_radius', BALL_R)))
         out['block'] = dict(keeper_screen_deg_at_cross=k_at[1], blocked=is_blk, clearance_m=round(geo['clearance'], 3),
                             keeper_final_deg=keeper[-1][1])
     out['counts'] = dict(objects_nonempty=len(objs), record_points=len(rec_pts), targets=len(targets))

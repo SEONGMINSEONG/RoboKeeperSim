@@ -26,7 +26,7 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-from rl.oracle import GEO  # noqa: E402
+from rl.oracle import GEO, geometry_for_floor  # noqa: E402
 
 LIMIT = 75.0
 PEN_EARLY = 0.02
@@ -37,6 +37,8 @@ LEVELS = ['u12', 'hs', 'amateur', 'pro']
 class Episodes:
     def __init__(self, fn):
         z = np.load(fn)
+        self.geo = geometry_for_floor(float(z['floor_z']) if 'floor_z' in z else -0.21,
+                                      float(z['ball_radius']) if 'ball_radius' in z else .105)
         P, Y, M = z['P'], z['Y'], z['M']
         key = M[:, 0] * 100000 + M[:, 1]
         order = np.lexsort((M[:, 2], key))
@@ -59,7 +61,7 @@ class Episodes:
         self.t_launch, self.t_cross = M[start, 3], M[start, 4]
         self.cy, self.cz = Y[start, 1].astype(float), Y[start, 2].astype(float)
         self.level = M[start, 10].astype(int)
-        self.gt_ang = np.degrees(np.arctan2(self.cy, self.cz - GEO.pivot_z))
+        self.gt_ang = np.degrees(np.arctan2(self.cy, self.cz - self.geo.pivot_z))
 
     def subset(self, idx):
         o = object.__new__(Episodes)
@@ -69,14 +71,14 @@ class Episodes:
         return o
 
 
-def blocked_vec(y, z, deg):
+def blocked_vec(y, z, deg, geo=GEO):
     th = np.radians(deg)
-    dy, dz = y, z - GEO.pivot_z
+    dy, dz = y, z - geo.pivot_z
     s = dy * np.sin(th) + dz * np.cos(th)
     w = dy * np.cos(th) - dz * np.sin(th)
-    ds = np.maximum(np.maximum(-GEO.below - s, s - GEO.above), 0.0)
-    dw = np.maximum(np.abs(w) - GEO.half_w, 0.0)
-    return np.hypot(ds, dw) - GEO.ball_r <= 0.0
+    ds = np.maximum(np.maximum(-geo.below - s, s - geo.above), 0.0)
+    dw = np.maximum(np.abs(w) - geo.half_w, 0.0)
+    return np.hypot(ds, dw) - geo.ball_r <= 0.0
 
 
 # ---------------- 환경 시간이 서로 다른 모터 모델
@@ -129,10 +131,10 @@ def reach_table():
 REACH = None
 
 
-def ang_stats(P):
+def ang_stats(P, geo=GEO):
     """예측 → (통과각 평균, σ) [deg]."""
     y, z, sy, sz = P[..., 1], P[..., 2], P[..., 4], P[..., 5]
-    zz = z - GEO.pivot_z
+    zz = z - geo.pivot_z
     r2 = np.maximum(y ** 2 + zz ** 2, 1e-4)
     ang = np.degrees(np.arctan2(y, zz))
     sa = np.degrees(np.sqrt((zz * sy) ** 2 + (y * sz) ** 2) / r2)
@@ -144,10 +146,10 @@ OBS_N = 13
 
 def observe(ep, k, mot, st):
     P = ep.P[:, k]
-    ang, sa = ang_stats(P)
+    ang, sa = ang_stats(P, ep.geo)
     cly, clz, clt = ep.cl[:, k, 0], ep.cl[:, k, 1], ep.cl[:, k, 2]
     clf = np.isfinite(cly)
-    cla = np.where(clf, np.degrees(np.arctan2(np.nan_to_num(cly), np.nan_to_num(clz) - GEO.pivot_z)), 0.0)
+    cla = np.where(clf, np.degrees(np.arctan2(np.nan_to_num(cly), np.nan_to_num(clz) - ep.geo.pivot_z)), 0.0)
     fl = P[:, 0] > 0.5
     st['t_fl'] = np.where(fl & np.isnan(st['t_fl']), ep.t[:, k], st['t_fl'])
     tsf = np.where(np.isnan(st['t_fl']), 0.0, ep.t[:, k] - st['t_fl'])
@@ -166,7 +168,7 @@ def pol_greedy(ep, k, mot, st, o, ang, sa):
 def pol_classic(ep, k, mot, st, o, ang, sa):
     cy, cz = ep.cl[:, k, 0], ep.cl[:, k, 1]
     m = np.isfinite(cy) & (ep.cl[:, k, 3] >= 3)
-    a = np.degrees(np.arctan2(np.nan_to_num(cy), np.nan_to_num(cz) - GEO.pivot_z))
+    a = np.degrees(np.arctan2(np.nan_to_num(cy), np.nan_to_num(cz) - ep.geo.pivot_z))
     return m, np.clip(a, -LIMIT, LIMIT)
 
 
@@ -183,7 +185,7 @@ def pol_mb(ep, k, mot, st, o, ang, sa, rng=np.random.default_rng(0)):
     S = 64
     ys = P[:, 1][:, None] + P[:, 4][:, None] * rng.standard_normal((n, S))
     zs = P[:, 2][:, None] + P[:, 5][:, None] * rng.standard_normal((n, S))
-    eb = np.stack([blocked_vec(ys, zs, a).mean(1) for a in CAND], 1)          # (n, C)
+    eb = np.stack([blocked_vec(ys, zs, a, ep.geo).mean(1) for a in CAND], 1)          # (n, C)
     j = eb.argmax(1)
     best = CAND[j]
     pb = eb[np.arange(n), j]
@@ -246,7 +248,7 @@ def run(ep, policy, motor_scale=0.0, seed=0, record=False):
         st['last'] = np.where(m, np.clip(a, -LIMIT, LIMIT), st['last'])
         st['has'] = np.where(m, 1.0, st['has'])
     mot.advance(ep.t_cross)
-    blk = blocked_vec(ep.cy, ep.cz, mot.angle)
+    blk = blocked_vec(ep.cy, ep.cz, mot.angle, ep.geo)
     return blk, st
 
 
@@ -294,7 +296,7 @@ def train(a):
             for n_, x in zip(('o', 'p', 'c', 'u', 'lp', 'v', 'act', 'r'), (ot, pt, c, u, lp, val, v, r)):
                 buf[n_].append(x if torch.is_tensor(x) else torch.as_tensor(x))
         mot.advance(ep.t_cross)
-        blk = blocked_vec(ep.cy, ep.cz, mot.angle)
+        blk = blocked_vec(ep.cy, ep.cz, mot.angle, ep.geo)
         act = torch.stack(buf['act'], 1).float()             # (E, K)
         R = torch.stack(buf['r'], 1).float()
         last = (act.cumsum(1) == act.sum(1, keepdim=True)) & (act > 0)
@@ -360,7 +362,7 @@ def evaluate(a):
             r = res[f'{name}_m{int(sc * 100)}']
             print(f'{name:8s} 모터±{int(sc * 100):2d}%  차단 {r["block"]:.3f}  ' + ' '.join(f'{L} {r["by_level"][L]:.3f}' for L in LEVELS) +
                   f'  거짓출발 {r["false_start"]:.3f}  첫명령 {r["first_cmd_ms"]:.0f} ms  무명령 {r["no_cmd"]:.3f}  뒤집기 {r["flips"]:.2f}', flush=True)
-    blk = blocked_vec(ep.cy, ep.cz, np.clip(ep.gt_ang, -LIMIT, LIMIT))
+    blk = blocked_vec(ep.cy, ep.cz, np.clip(ep.gt_ang, -LIMIT, LIMIT), ep.geo)
     res['n'] = ep.E
     res['static_gt_bound'] = float(blk.mean())
     json.dump(res, open(a.out, 'w'), indent=1, ensure_ascii=False)

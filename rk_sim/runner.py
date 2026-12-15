@@ -31,11 +31,11 @@ DEFAULT_COND = dict(
     keeper=dict(source='auto', ideal_delay=0.15, ideal_err=0,
                 dead_time=0.016, v_max=620.0, a_max=9000.0, limit=ACCEPT_DEG, over_limit='fault',
                 recovery_s=2.0, settle_s=2.0, tolerance=1.0, target_rpm=3000, return_rpm=3000),
-    sensor=dict(beam_div=0.2, n_sub=7, range_noise=0.01, chunk=15, timing=True,
+    sensor=dict(empirical_ball=False, beam_div=0.2, n_sub=7, range_noise=0.01, chunk=15, timing=True,
                 timing_profile='historical_20261110', dropout_deg=80.0,
                 lidar1=True, lidar2=True),
-    scene=dict(floor_z=-0.21, goal_x=-0.10, goal_width=2.90, goal_height=1.95, goal_depth=1.8, body_width=0.55,
-               body_length=2.30, pivot_height=0.26, ball_radius=0.105, platform=False, rails=False,
+    scene=dict(floor_z=DEFAULT_PARAMS['floor_z'], goal_x=-0.10, goal_width=2.90, goal_height=1.95, goal_depth=1.8, body_width=0.55,
+               body_length=2.30, pivot_height=0.26, ball_radius=DEFAULT_PARAMS['ball_radius'], platform=False, rails=False,
                wall_y=4.5, ceiling_z=3.3, wall_front_x=12.3),
     ros=dict(enabled=True, stack=False, publish_mode='active', difop=True, wait_ready=True, ready_timeout=8.0),
 )
@@ -75,7 +75,8 @@ def make_engine(cond, seed=0):
                          settle_s=float(k['settle_s']), tolerance_deg=float(k['tolerance']), target_rpm=int(k['target_rpm']),
                          return_rpm=int(k['return_rpm']))
     s = c['sensor']
-    kw = dict(chunk_blocks=int(s['chunk']), range_noise_sd=float(s['range_noise']), beam_div_deg=float(s['beam_div']),
+    kw = dict(empirical_ball=bool(s.get('empirical_ball', False)),
+              chunk_blocks=int(s['chunk']), range_noise_sd=float(s['range_noise']), beam_div_deg=float(s['beam_div']),
               n_subrays=int(s['n_sub']), dropout_incident_deg=float(s['dropout_deg']))
     eng = Engine(PATTERN, scene_params=scene_params(c), sensor_kw=kw, timing_enabled=bool(s['timing']),
                  timing_profile=s.get('timing_profile', 'historical_20261110'), keeper=keeper, seed=seed)
@@ -184,7 +185,8 @@ class ShotSequencer:
         return dict(pos=p1.tolist(), vel=[float(v) for v in r['vel']], y=float(ty), h=float(th), speed=float(sp),
                     spin=float(spn['rate']), spin_vec=spn['vec'], spin_type=stype, level=level, knuckle=spn['knuckle'],
                     label=shotprof.label(level, stype, spn['rate']), aim=[float(v) for v in r['aim']],
-                    t_cross=float(r['t_cross']), cross=[float(v) for v in r['cross']], mode=s['mode'])
+                    t_cross=float(r['t_cross']), cross=[float(v) for v in r['cross']], mode=s['mode'],
+                    floor_z=self.geo.floor_z, ball_radius=self.geo.ball_r)
 
     # ---- 조작
     def place(self, plan=None):

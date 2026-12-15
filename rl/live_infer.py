@@ -34,12 +34,12 @@ import torch
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-from rk_sim.runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond  # noqa: E402
-from rl.common import SENSORS, frame_points  # noqa: E402
+from rk_sim.runner import DEFAULT_COND, ShotSequencer, make_engine  # noqa: E402
+from rl.common import SENSORS, frame_points, training_condition  # noqa: E402
 from rl.decide import LIMIT, Actor, ang_stats  # noqa: E402
 from rl.oracle import GEO, fit_cross  # noqa: E402
 from rl.perc import CI, GEOMETRY_ID, Net, load_checkpoint  # noqa: E402
-from rl.track import K, NF, STACK, TrackNet  # noqa: E402
+from rl.track import K, NF, STACK, TrackNet, load_track_checkpoint  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS = os.path.join(ROOT, 'results', 'rl', 'models')
@@ -127,7 +127,7 @@ class Brain:
 
     def __init__(self, track_pt, ppo_pt, policy, window=False):
         self.track = TrackNet()
-        self.track.load_state_dict(torch.load(track_pt, map_location='cpu'))
+        load_track_checkpoint(self.track, torch.load(track_pt, map_location='cpu'), GEO.floor_z)
         self.track.eval()
         self.actor = Actor()
         self.actor.load_state_dict(torch.load(ppo_pt, map_location='cpu'))
@@ -781,6 +781,8 @@ def main():
     ap.add_argument('--seed', type=int, default=9001, help='학습 데이터와 다른 시드')
     ap.add_argument('--policy', choices=('ppo', 'greedy', 'classic'), default='ppo')
     ap.add_argument('--models', default=MODELS)
+    ap.add_argument('--empirical-ball', action=argparse.BooleanOptionalAction, default=True,
+                    help='내장 시뮬레이터의 실측 공 반환 보정 (ROS 입력에는 적용하지 않음)')
     ap.add_argument('--headless', action='store_true')
     ap.add_argument('--no-realtime', action='store_true', help='심 시간을 벽시계에 맞추지 않음 (최대 속도)')
     ap.add_argument('--fp16', action='store_true')
@@ -805,8 +807,7 @@ def main():
     brain = Brain(os.path.join(a.models, 'track.pt'), os.path.join(a.models, 'ppo.pt'), a.policy, window=a.source == 'ros')
     if a.source == 'ros':
         return run_ros(a, perc, brain)
-    cond = merge_cond(DEFAULT_COND, dict(shot=dict(hold=0.0, settle=0.2, interval=0.0, warmup=0.0),
-                                         keeper=dict(source='none'), ros=dict(enabled=False)))
+    cond = training_condition(a.empirical_ball)
     eng = make_engine(cond, seed=a.seed)
     seq = ShotSequencer(eng, cond, np.random.default_rng(a.seed + 7919), log=lambda *x: None)
     idx = {k: (CI[k]['blocks'], CI[k]['rings']) for k in SENSORS}

@@ -1,5 +1,6 @@
 """Beam compatibility and range-image reconstruction without Torch, ROS or GPU."""
 import ast
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -56,7 +57,10 @@ def test_new_crop_reproduces_independent_saved_native_sdk_surface_points(sensor)
     assert valid.sum()==len(expected)
     for (row,col),point in expected.items():np.testing.assert_allclose(points[row,col],point,atol=2e-6,rtol=0)
     assert (points[~valid]==0).all()
-    assert c['T'][2,3]==.05 and (np.linalg.norm(c['origins'],axis=-1)>.04).all()
+    from rk_sim.airy_geometry import RZ_M
+    nominal = c['T'] @ [0., 0., RZ_M, 1.]
+    assert nominal[2] == pytest.approx(.05, abs=1e-12)
+    assert (np.linalg.norm(c['origins'],axis=-1)>.04).all()
 
 
 @pytest.mark.parametrize('sensor',[0,1])
@@ -97,6 +101,16 @@ def test_stale_export_is_rejected_and_old_asset_cannot_be_overwritten(tmp_path):
     path=tmp_path/'stale.npz';np.savez(path,**fields)
     with pytest.raises(ValueError,match='mismatch'):load_crop_index(path)
     with pytest.raises(ValueError,match='historical'):save_crop_index(ROOT/'rl/crop_index.npz')
+
+
+def test_previous_floor_sdk_assets_are_not_reused_as_current_geometry():
+    old = hashlib.sha256(b'sdk_xyz_5mm_v1:crop48x448:uint32_mm')
+    for name in ('config/airy_pattern.npz', 'config/airy_calibration.json', 'config/sim_dual_lidar_calibration.yaml'):
+        old.update((ROOT/name).read_bytes())
+    old_id = 'sdk_' + old.hexdigest()
+    assert old_id != current_geometry_id()
+    with pytest.raises(ValueError, match='stale'):
+        load_crop_index(geometry_id=old_id)
 
 
 def test_background_generation_and_reuse_are_bound_to_dataset_geometry(tmp_path,perception):
@@ -177,3 +191,15 @@ def test_live_sim_and_ros_preprocessing_preserve_sdk_surface_coordinates(sensor)
     observed,_=ns['live_points'](encoded,sensor,local)
     target=local[10,224]@c['T'][:3,:3].astype(np.float32).T+c['T'][:3,3].astype(np.float32)
     np.testing.assert_allclose(observed[10,224],target,atol=2e-6,rtol=0)
+
+
+def test_dataset_rejects_mixed_responses_even_on_same_beams(tmp_path):
+    geometry = current_geometry_id()
+    old = chunk(tmp_path/'old.npz', geometry)
+    ray, empirical, other = [tmp_path/f'{k}.npz' for k in ('ray', 'empirical', 'other')]
+    for path, response in [(ray, 'raycast'), (empirical, 'empirical_v1_a'), (other, 'empirical_v1_b')]:
+        np.savez(path, geometry_id=geometry, ball_response_id=response)
+    assert dataset_geometry([old, ray]) == geometry
+    for fn in (old, ray, other):
+        with pytest.raises(ValueError, match='Mixed ball responses'):
+            dataset_geometry([fn, empirical])

@@ -9,11 +9,13 @@ from bisect import bisect_right
 import numpy as np
 
 G = 9.81
+# 사용자가 확인한 촬영 공의 근사 둘레 69cm.
+DEFAULT_BALL_RADIUS = .69 / (2 * np.pi)
 
 
 class BallParams:
-    def __init__(self, radius=0.105, mass=0.43, rho=1.225, cd=0.25, restitution=0.7,
-                 ground_friction=0.997, magnus_slope=0.75, magnus_max=0.7, floor_z=-0.21):
+    def __init__(self, radius=DEFAULT_BALL_RADIUS, mass=0.43, rho=1.225, cd=0.25, restitution=0.7,
+                 ground_friction=0.997, magnus_slope=0.75, magnus_max=0.7, floor_z=0.0):
         self.radius, self.mass, self.rho, self.cd = radius, mass, rho, cd
         self.restitution, self.ground_friction = restitution, ground_friction
         self.magnus_slope, self.magnus_max = magnus_slope, magnus_max

@@ -11,11 +11,13 @@
                              n_ball_full, n_ball_crop, keeper_deg, drop_head, drop_tail, n_kicker_crop
   traj  (T, 5) float64       shot, t, x, y, z  (킥부터 통과 + 0.1 s 까지 2 ms, 몸통 충돌 없는 자유 비행)
   geometry_id str            빔/TF/거리 형식 식별자 (이전 자료와 혼합 금지)
+  ball_response_id str       반환 방식 및 실측 계수 식별자
   shots json                 슛별 plan·t_launch·t_cross(절대)·gt_angle·gt_zone·키퍼 명령·키커
   python3 rl/gen_shots.py --out DIR --n 500 --seed 1
 """
 import argparse
 import glob
+import hashlib
 import json
 import os
 import sys
@@ -25,9 +27,10 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from rk_sim.ball import Ball  # noqa: E402
-from rk_sim.runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond  # noqa: E402
-from rl.common import crop_index, current_geometry_id, SENSORS  # noqa: E402
+from rk_sim.runner import ShotSequencer, make_engine  # noqa: E402
 from rk_sim.timing import AVAILABLE_PROFILES  # noqa: E402
+from rl.common import load_crop_index, current_geometry_id, SENSORS, training_condition  # noqa: E402
+from rl.data import chunks, dataset_geometry, chunk_response_id  # noqa: E402
 
 PRE = 0.6           # 킥 전 저장 구간 [s]
 POST = 0.1          # 통과 뒤 저장 구간 [s]
@@ -43,25 +46,37 @@ def keeper_schedule(rng, t0, t1):
     return [(float(t), float(rng.uniform(-75, 75))) for t in ts]
 
 
+def response_id(empirical_ball):
+    if not empirical_ball:
+        return 'raycast'
+    from rk_sim.ball_response import PARAMS
+    return 'empirical_v1_' + hashlib.sha256(PARAMS.read_bytes()).hexdigest()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', required=True)
     ap.add_argument('--n', type=int, default=500)
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--timing-profile', choices=AVAILABLE_PROFILES, default='historical_20261110')
+    ap.add_argument('--empirical-ball', action=argparse.BooleanOptionalAction, default=True,
+                    help='실측 공 반환 보정 사용 (기본 켬). 비교용 광선 추적은 --no-empirical-ball')
     ap.add_argument('--log_every', type=int, default=50)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     if glob.glob(os.path.join(a.out, f's{a.seed:04d}_*.npz')):
         raise FileExistsError('Output already contains this seed; use a new directory to preserve existing data')
-    cond = merge_cond(DEFAULT_COND, dict(shot=dict(hold=0.0, settle=0.2, interval=0.0, warmup=0.0),
-                                         keeper=dict(source='none'), ros=dict(enabled=False),
-                                         sensor=dict(timing_profile=a.timing_profile)))
+    cond = training_condition(a.empirical_ball, a.timing_profile)
+    geometry_id = current_geometry_id()
+    CI = load_crop_index(geometry_id=geometry_id)
+    response = response_id(a.empirical_ball)
+    existing = chunks(a.out)
+    if existing and (dataset_geometry(existing) != geometry_id or chunk_response_id(existing[0]) != response):
+        raise ValueError('Output contains a different geometry or ball response. Use a separate directory.')
+    print(f'ball_response_id={response}', flush=True)
     rng = np.random.default_rng(a.seed)
     eng = make_engine(cond, seed=a.seed)
     seq = ShotSequencer(eng, cond, np.random.default_rng(a.seed + 7919), log=lambda *x: None)
-    CI = crop_index()
-    geometry_id = current_geometry_id()
     idx = {k: (CI[k]['blocks'], CI[k]['rings']) for k in SENSORS}
     buf = dict(dist=[], ent=[], frames=[], traj=[], shots=[])
     n_chunk = 0
@@ -114,14 +129,16 @@ def main():
         bl = Ball(p['pos'], p['vel'], p.get('spin_vec', (0, 0, p['spin'])), eng.ball_params, t0=rec.t_launch, knuckle=p.get('knuckle'))
         for t in np.arange(rec.t_launch, rec.t_cross + POST, 0.002):
             buf['traj'].append([local, t, *bl.pos_at(t)])
-        buf['shots'].append(dict(seed=a.seed, id=sid, plan=p, t_launch=rec.t_launch, t_cross=rec.t_cross, gt_angle=rec.gt_angle,
+        buf['shots'].append(dict(seed=a.seed, id=sid, plan=p, floor_z=eng.scene.p['floor_z'],
+                                 ball_radius=eng.ball_params.radius, t_launch=rec.t_launch, t_cross=rec.t_cross, gt_angle=rec.gt_angle,
                                  gt_zone=rec.gt_zone, keeper_cmds=sent, kicker=p.get('kicker'), t_win0=t_win0))
         seq.abort()
         sid += 1
         if len(buf['shots']) >= CHUNK or sid == a.n:
             fn = os.path.join(a.out, f's{a.seed:04d}_{n_chunk:04d}.npz')
             np.savez_compressed(fn, dist=np.stack(buf['dist']), ent=np.stack(buf['ent']), frames=np.array(buf['frames']),
-                                traj=np.array(buf['traj']), shots=json.dumps(buf['shots'], ensure_ascii=False), geometry_id=geometry_id)
+                                traj=np.array(buf['traj']), shots=json.dumps(buf['shots'], ensure_ascii=False),
+                                geometry_id=geometry_id, ball_response_id=response)
             n_chunk += 1
             buf = dict(dist=[], ent=[], frames=[], traj=[], shots=[])
         if sid % a.log_every == 0 or sid == a.n:

@@ -14,8 +14,18 @@ LEGACY_CROP_NPZ = os.path.join(ROOT, 'rl', 'crop_index.npz')
 CROP_NPZ = os.path.join(ROOT, 'rl', 'crop_index_sdk.npz')
 
 
+def training_condition(empirical_ball=True, timing_profile='historical_20261110'):
+    """Same physical scene for data generation, simulated inference and response ablations."""
+    from rk_sim.runner import DEFAULT_COND, merge_cond
+    return merge_cond(DEFAULT_COND, dict(
+        shot=dict(hold=0.0, settle=0.2, interval=0.0, warmup=0.0),
+        keeper=dict(source='none'), ros=dict(enabled=False),
+        sensor=dict(empirical_ball=empirical_ball, timing_profile=timing_profile)))
+
+
 def current_geometry_id():
-    digest = hashlib.sha256(b'sdk_xyz_5mm_v1:crop48x448:uint32_mm')
+    # The floor-zero scene must not reuse backgrounds/checkpoints from floor=-0.21m.
+    digest = hashlib.sha256(b'sdk_xyz_5mm_floor0_v2:crop48x448:uint32_mm')
     for name in ('config/airy_pattern.npz', 'config/airy_calibration.json', 'config/sim_dual_lidar_calibration.yaml'):
         digest.update((Path(ROOT)/name).read_bytes())
     return 'sdk_' + digest.hexdigest()

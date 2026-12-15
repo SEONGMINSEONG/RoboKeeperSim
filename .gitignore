@@ -15,5 +15,6 @@ third_party/
 
 # 학습 실행 결과·체크포인트
 rl/runs/
+rl/bg_sdk.npz
 *.pt
 *.ckpt

@@ -8,6 +8,35 @@ pytestmark = pytest.mark.skipif(os.environ.get('RKSIM_GPU_TESTS') != '1', reason
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize('backend', ['python', 'cpp'])
+def test_default_floor_ball_at_8p5m_is_seen_with_5cm_optical_height(backend):
+    from rk_sim.engine import Engine
+    from rk_sim.scene import BALL
+    engine = Engine(ROOT/'config/airy_pattern.npz', sensor_kw=dict(backend=backend), timing_enabled=False)
+    try:
+        floor = engine.scene.p['floor_z']
+        radius = engine.scene.p['ball_radius']
+        assert floor == 0.
+        assert radius == pytest.approx(.69 / (2 * np.pi))
+        assert engine.ball_params.radius == radius
+        center = np.array([8.5, 0., floor + radius])
+        engine.place_ball(center)
+        from rk_sim.airy_geometry import RZ_M
+        for sensor in engine.sensors.values():
+            nominal = sensor.T_bs @ [0., 0., RZ_M, 1.]
+            assert nominal[2] - floor == pytest.approx(.05, abs=1e-12)
+        for _ in range(4):
+            _, frame = engine.step_to_next_frame()
+            ball = frame.entity == BALL
+            assert ball.any(), 'A grounded 8.5m ball disappeared from the default scene'
+            assert frame.hit[ball].all()
+            assert np.all((frame.distance[ball] > 8.2) & (frame.distance[ball] < 8.8))
+            np.testing.assert_allclose(engine.scene.ball_center, center)
+        assert engine.scene.pivot[2] - floor == pytest.approx(engine.scene.p['pivot_height'])
+    finally:
+        engine.destroy()
+
+
 @pytest.mark.parametrize('key', ['lidar1','lidar2'])
 @pytest.mark.parametrize('backend', ['python','cpp'])
 def test_gpu_uses_sdk_optical_origin_and_direction_against_known_plane(key,backend):

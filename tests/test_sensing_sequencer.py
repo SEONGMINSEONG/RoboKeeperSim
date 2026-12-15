@@ -105,6 +105,7 @@ def test_planned_shot_stays_on_floor_until_kicked(runner, floor, radius):
     plan = seq.plan_shot([0., .8, 15., 0.])
     assert plan is not None
     assert plan['pos'] == pytest.approx([8.5, 0., floor + radius])
+    assert plan['floor_z'] == floor
     assert seq.place(plan)
     e.scene_update(.2)
     assert e.ground_truth(.2)['ball_center'][2] - radius == pytest.approx(floor)
@@ -142,6 +143,7 @@ def test_ground_scenarios_follow_changed_floor_and_radius(scenario_runner, name)
     cfg = yaml.safe_load((ROOT/'scenarios'/f'{name}.yaml').read_text())
     cfg['scene'] = dict(floor_z=-.3, ball_radius=.14)
     e, plan = scenario_runner.setup_engine(cfg, None)
+    assert plan['ball_radius'] == pytest.approx(.14)
     if plan['mode'] == 'shot':
         assert plan['pos'][2] == pytest.approx(-.16)
     if plan['mode'] == 'static' or cfg['ball'].get('place_before'):
@@ -155,7 +157,7 @@ def test_scenario_preserves_explicit_airborne_position(scenario_runner):
 
 def test_default_static_scenario_starts_on_floor(scenario_runner):
     e, _ = scenario_runner.setup_engine({}, None)
-    assert e.ground_truth(0.)['ball_center'] == pytest.approx([8.5, 0., -.105])
+    assert e.ground_truth(0.)['ball_center'] == pytest.approx([8.5, 0., .105])
 
 
 @pytest.mark.parametrize('position', [[8.5, 0.], [8.5, 0., float('nan')]])

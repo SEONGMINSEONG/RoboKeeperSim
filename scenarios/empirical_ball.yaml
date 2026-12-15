@@ -1,0 +1,11 @@
+# 실측 기반 점군 비교용. 1초 정지 후 슛. 기본 마운트와 둘레 69 cm 사용.
+duration: 1.9
+sensor:
+  empirical_ball: true
+ball:
+  mode: shot
+  place_before: true
+  pos: [8.5, 0.0, 0.0]
+  on_ground: true
+  vel: [-13.0, 1.3, 4.8]
+  t_launch: 1.0
