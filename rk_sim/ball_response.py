@@ -29,6 +29,30 @@ def flight_design(v, u, sid):
                  sensor*z, sensor*low, sensor*low*x, sensor*low*y]
 
 
+def _bracket(values, knots):
+    pos = np.interp(values, knots, np.arange(len(knots)))
+    i = np.minimum(pos.astype(int), len(knots)-2)
+    return i, pos-i
+
+
+# A small independent component plus a smooth component along each raw channel.
+# Adjacent firings are 96 slots apart. Never wrap across a frame boundary.
+_LAGS = np.arange(-5, 6)
+
+
+def _flight_noise(slots, samples, distance):
+    """Correlate sorted flying slots, retaining the configured marginal variance."""
+    neighbors = slots[:, None] + 96*_LAGS
+    j = np.minimum(np.searchsorted(slots, neighbors), len(slots)-1)
+    # One block subtends about 0.4 degrees. The empirical correlation length
+    # of about 31 mm therefore spans fewer blocks as the ball moves away.
+    width = np.clip(4.5/distance, .55, 2.5)
+    kernel = np.exp(-.5*(_LAGS/width[:, None])**2)
+    kernel[:, len(_LAGS)//2] += .55
+    w = (slots[j] == neighbors)*kernel
+    return np.sum(samples[j]*w, axis=1)/np.linalg.norm(w, axis=1)
+
+
 class BallResponse:
     def __init__(self, seed):
         with np.load(PARAMS, allow_pickle=False) as f:
@@ -38,6 +62,11 @@ class BallResponse:
             self.anchors = f['anchors']
             self.low_depth = f['low_depth']
             self.depth_knots = f['depth_knots']
+            self.row_depth = f['row_depth']
+            self.row_bias = f['row_bias']
+            self.row_curve = f['row_curve']
+            self.high_depth = f['high_depth']
+            self.low_bow = f['low_bow'].item()
         self.rng = {s: np.random.default_rng([seed, s, 0xA17]) for s in (1, 2)}
 
     def _low_range_residual(self, d, height, channel, sid):
@@ -55,6 +84,73 @@ class BallResponse:
             c = channel[use]
             residual[use] = weight[use]*((1.-t)*table[left, c]+t*table[left+1, c])
         return residual
+
+    def _row_contrast(self, d, height, channel, y, sid):
+        """Additional low-flight depth contrast, relative to expected beam support."""
+        out = np.zeros_like(d)
+        use = (channel < 13) & (height < .45) & (d > 1.5) & (d < 5.5)
+        if not use.any():
+            return out
+        d, h, c = d[use], height[use], channel[use].astype(int)
+        y = np.clip(y[use], -1.6, 1.6)
+        table = self.row_depth[sid-1]
+
+        def curve(k):
+            return ((table[k, 0]+table[k, 4+c])*y + table[k, 1]*y*y
+                    + table[k, 2]*np.maximum(y-.65, 0.)**2
+                    + table[k, 3]*np.maximum(-y-.65, 0.)**2 + .6*table[k, 17+c])
+
+        i, t = _bracket(d, [1., 2., 3., 4., 5.5, 7.5])
+        delta = np.clip((.45-h)/.2, 0., 1.)*((1.-t)*curve(i)+t*curve(i+1))
+        # Precomputed from calibrated angles and predicted stripe widths.
+        # Do not centre on the set of rays passed to this call.
+        bias = self.row_bias[sid-1]
+        i, a = _bracket(d, [.65, 1., 1.5, 2., 2.5, 3., 3.5, 4., 4.5, 5., 5.5, 6., 7.5, 8.9])
+        j, b = _bracket(h, np.linspace(-.05, .5, 23))
+        expected = ((1.-a)*((1.-b)*bias[i, j]+b*bias[i, j+1])
+                    + a*((1.-b)*bias[i+1, j]+b*bias[i+1, j+1]))
+        fade = np.interp(d, [1.5, 2.5, 3.5, 5.5], [0., 1., 1., 0.])
+        out[use] = fade*(np.clip(delta, -.08, .08)-expected)
+        return out
+
+    def _stripe_residual(self, d, v, channel, x, y, sid):
+        """Within-channel shape and the change in depth between elevated rows."""
+        x = np.clip(x, -1.35, 1.35)
+        h = np.clip(y, -1.5, 1.5)
+        az = np.clip(2*v[:, 1]/np.maximum(np.hypot(v[:, 0], v[:, 1]), 1e-9), -1., 1.)
+        angular = np.c_[np.ones(len(d)), h, h*h, az, az*h]
+        powers = np.c_[x, x*x-.22, x**3-.5*x, x**4-.6*x*x+.03]
+        table = self.row_curve[sid-1]
+        # Channels 24 and above share a fitted profile.
+        row = 5 + np.minimum(channel, 24)
+
+        def profile(k):
+            return np.einsum('ijk,ij->ik', table[k, :5], angular) + table[k, row]
+
+        i, t = _bracket(d, [1., 2., 3., 4.5, 6., 8.])
+        coeff = (1.-t[:, None])*profile(i) + t[:, None]*profile(i+1)
+        elevated = np.clip((v[:, 2]-.25)/.2, 0., 1.)
+        weight = elevated*np.clip((1.6-abs(y))/.6, 0., 1.)
+        result = weight*np.clip(np.sum(coeff*powers, axis=1), -.036, .036)
+        # Distant low stripes were flatter than the base quadratic predicts.
+        result += (1.-elevated)*np.clip((d-3.)/4., 0., 1.)*self.low_bow*powers[:, 1]
+        # At higher elevations, include vertical curvature and channel offsets.
+        high = v[:, 2] > .45
+        if high.any():
+            u, a = h[high], az[high]
+            el = v[high, 2]/d[high]
+            square = u*u-.27
+            terms = np.c_[u, square, u**3-.6*u, np.maximum(-u-.65, 0.)**2,
+                          np.maximum(u-.65, 0.)**2, a*u, a*square, el*u, el*square]
+            depth = self.high_depth[sid-1]
+            n = terms.shape[1]
+
+            def vertical(k):
+                return np.sum(depth[k, :n]*terms, axis=1) + depth[k, n+channel[high]]
+
+            delta = (1.-t[high])*vertical(i[high]) + t[high]*vertical(i[high]+1)
+            result[high] += np.clip((v[high, 2]-.45)/.2, 0., 1.)*np.clip(delta, -.06, .06)
+        return result
 
     def predict(self, v, u, channel, sid, grounded):
         # Input in sensor coordinates, v from each optical origin to the centre.
@@ -77,8 +173,11 @@ class BallResponse:
             level = flight_threshold(d[flying])
             target = (np.log(level/(1.-level))-peak)/radius**2
             logit += (target-quad)*(y+linear/(2*quad))**2
+            dist, local, ch = d[flying], v[flying], channel[flying]
             prob[flying] = expit(logit)
-            offset += self._low_range_residual(d[flying], v[flying, 2], channel[flying], sid)
+            offset += self._low_range_residual(dist, local[:, 2], ch, sid)
+            offset += self._row_contrast(dist, local[:, 2], ch, y, sid)
+            offset += self._stripe_residual(dist, local, ch, X[:, 1], y, sid)
             mean[flying] += np.clip(offset, -.21, .06)
         sel = grounded & (channel < 8)
         if sel.any():
@@ -129,7 +228,10 @@ class BallResponse:
         static = grounded[idx]
         proposed[static] = rng.random(static.sum()) < prob[static]
         if sensor.range_noise_sd:
-            mean += rng.normal(0., sensor.range_noise_sd, len(idx))
+            noise = rng.normal(0., sensor.range_noise_sd, len(idx))
+            if not static.all():
+                noise[~static] = _flight_noise(idx[~static], noise[~static], np.sqrt(d2[idx[~static]]))
+            mean += noise
         xyz, distance, valid = sdk_points(mean, p.azimuth_units.ravel()[idx], p.calibration, idx % 96)
         use = proposed & valid & (~np.isfinite(ranges[idx]) | (distance < ranges[idx]))
         i = idx[use]

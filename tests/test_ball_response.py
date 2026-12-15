@@ -136,3 +136,58 @@ def test_training_generator_calibrates_by_default_and_keeps_shot_fixed(tmp_path,
         assert np.any(ball != (b['ent'] == 6))
     with pytest.raises(ValueError, match='different geometry or ball response'):
         generate(tmp_path/'on', '--no-empirical-ball', seed=32)
+
+
+def test_flight_noise_preserves_variance_and_stays_in_one_channel():
+    from rk_sim.ball_response import _flight_noise
+    # Filtering basis vectors exposes all weights, including truncated end rows.
+    slots = np.repeat(96*np.arange(15), 2) + np.tile([1, 2], 15)
+    def weights(d):
+        return np.stack([_flight_noise(slots, e, np.full(len(slots), d))
+                         for e in np.eye(len(slots))], axis=1)
+    near, far = weights(2.), weights(7.)
+    for w in (near, far):
+        np.testing.assert_allclose(np.linalg.norm(w, axis=1), 1.)
+        np.testing.assert_array_equal(w[::2, 1::2], 0.)
+        np.testing.assert_array_equal(w[1::2, ::2], 0.)
+    assert near[14] @ near[16] > far[14] @ far[16] > 0.
+    np.testing.assert_allclose(_flight_noise(np.array([7]), np.array([.003]), np.array([2.])), .003)
+
+
+def test_low_contrast_is_local_and_changes_depth_across_channels():
+    from rk_sim.airy_geometry import load_calibration
+    model = BallResponse(0)
+    c = np.array([2, 6, 13, 2, 2, 2])
+    d = np.array([3.25, 3.25, 3.25, 1.5, 5.5, 3.25])
+    h = np.array([.16, .16, .16, .16, .16, .45])
+    angle = np.radians(load_calibration('lidar1')['vertical_deg'])[c]
+    y = d*np.sin(angle-np.arcsin(h/d))/RADIUS
+    delta = model._row_contrast(d, h, c, y, 1)
+    assert delta[0]-delta[1] > .02
+    np.testing.assert_array_equal(delta[2:], 0.)
+
+
+def test_elevated_stripe_profile_is_pointwise_and_changes_curvature():
+    model = BallResponse(0)
+    x = np.tile([-.7, 0., .7], 3)
+    c = np.repeat([5, 23, 95], 3)
+    v = np.tile([3., .1, 1.2], (len(x), 1))
+    d = np.linalg.norm(v, axis=1)
+    y = np.full_like(x, .3)
+    for sid in (1, 2):
+        all_r = model._stripe_residual(d, v, c, x, y, sid)
+        assert np.max(abs(np.diff(all_r.reshape(-1, 3), n=2, axis=1))) > .001
+        for k in [slice(0, 1), slice(1, None, 2)]:
+            np.testing.assert_allclose(model._stripe_residual(d[k], v[k], c[k], x[k], y[k], sid), all_r[k])
+
+
+def test_low_stripes_flatten_smoothly_only_beyond_three_metres():
+    model = BallResponse(0)
+    d = np.repeat([2., 3., 5., 7.], 3)
+    v = np.c_[np.sqrt(d*d-.2**2), np.zeros_like(d), np.full_like(d, .2)]
+    x = np.tile([-.8, 0., .8], 4)
+    correction = model._stripe_residual(d, v, np.full(len(d), 2), x, np.zeros_like(x), 1)
+    bow = np.diff(correction.reshape(-1, 3), n=2, axis=1).ravel()/2
+    np.testing.assert_array_equal(bow[:2], 0.)
+    assert -.02 < bow[3] < bow[2] < 0.
+    np.testing.assert_allclose(bow[2], .5*bow[3])
