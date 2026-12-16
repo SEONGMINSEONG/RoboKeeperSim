@@ -21,7 +21,7 @@ import torch.nn as nn
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from rl.data import chunks, load_chunk  # noqa: E402
-from rl.oracle import GEO, fit_cross, screen_deg  # noqa: E402
+from rl.oracle import fit_cross, geometry_for_floor  # noqa: E402
 
 STACK = 0.036
 K = 8
@@ -33,10 +33,17 @@ def build(a):
     D = Z['dets']          # chunk, shot, frame, sensor, t_start, t_emit, t_ball, n_ball_crop, conf, n, cx, cy, cz, t_det
     files = chunks(a.data)
     X, Y, M, info = [], [], [], []
+    floors, radii = set(), set()
     for ci, fn in enumerate(files):
         shots = load_chunk(fn)
         Dc = D[D[:, 0] == ci]
         for si, sh in enumerate(shots):
+            floors.add(geometry_for_floor(sh.meta.get('floor_z', sh.meta.get('plan', {}).get('floor_z', -0.21))).floor_z)
+            radii.add(sh.meta.get('ball_radius', sh.meta.get('plan', {}).get('ball_radius', .105)))
+            if len(radii) > 1:
+                raise ValueError('Do not mix recordings with different ball radii')
+            if len(floors) > 1:
+                raise ValueError('Do not mix recordings with different floor registrations')
             d = Dc[Dc[:, 1] == si]
             d = d[np.argsort(d[:, 5])]
             ok = (d[:, 9] >= 1) & (d[:, 8] > 0.5) & np.isfinite(d[:, 13])
@@ -67,8 +74,8 @@ def build(a):
                 M.append([ci, si, t_now, sh.t_launch, sh.t_cross, *cl, len(av), {'u12': 0, 'hs': 1, 'amateur': 2, 'pro': 3}.get(sh.level, 4),
                           sh.meta['seed']])
         print(f'{time.strftime("%H:%M:%S")} {ci + 1}/{len(files)}', flush=True)
-    np.savez(a.out, X=np.array(X), Y=np.array(Y, np.float32), M=np.array(M, np.float64),
-             mcols=np.array(['chunk', 'shot', 't_now', 't_launch', 't_cross', 'cl_y', 'cl_z', 'cl_t', 'cl_n', 'n_det', 'level', 'seed']))
+    np.savez(a.out, X=np.array(X), Y=np.array(Y, np.float32), M=np.array(M, np.float64), floor_z=next(iter(floors), -0.21),
+             ball_radius=next(iter(radii), .105), mcols=np.array(['chunk', 'shot', 't_now', 't_launch', 't_cross', 'cl_y', 'cl_z', 'cl_t', 'cl_n', 'n_det', 'level', 'seed']))
 
 
 class TrackNet(nn.Module):
@@ -125,7 +132,17 @@ def train(a):
             st += 1
             tot += [lf.item(), lg.item()]
         print(f'에폭 {ep} 비행 {tot[0] / (n // bs):.4f} 가우시안 {tot[1] / (n // bs):.3f}', flush=True)
-    torch.save(net.state_dict(), a.out)
+    torch.save(dict(state_dict=net.state_dict(), floor_z=geometry_for_floor(float(Z['floor_z']) if 'floor_z' in Z else -0.21).floor_z), a.out)
+
+
+def load_track_checkpoint(net, checkpoint, floor_z):
+    if isinstance(checkpoint, dict) and 'state_dict' in checkpoint:
+        stored, state = geometry_for_floor(checkpoint['floor_z']).floor_z, checkpoint['state_dict']
+    else:
+        stored, state = -0.21, checkpoint
+    if stored != geometry_for_floor(floor_z).floor_z:
+        raise ValueError('Tracking checkpoint floor mismatch; retrain with matching recordings')
+    net.load_state_dict(state)
 
 
 def predict(a):
@@ -135,7 +152,7 @@ def predict(a):
     models = a.model.split(',')
     for f, mfile in enumerate(models):
         net = TrackNet()
-        net.load_state_dict(torch.load(mfile, map_location='cpu'))
+        load_track_checkpoint(net, torch.load(mfile, map_location='cpu'), float(Z['floor_z']) if 'floor_z' in Z else -0.21)
         net.eval()
         sel = ~fold_mask(M, f) if len(models) == 2 else np.ones(len(X), bool)    # 2 폴드: 각 모델은 자기가 안 본 시드만
         with torch.no_grad():
@@ -143,7 +160,9 @@ def predict(a):
         o[:, 0] = 1 / (1 + np.exp(-o[:, 0]))
         o[:, 4:7] = np.exp(np.clip(o[:, 4:7], -6, 3))
         P[sel] = o
-    np.savez(a.out, P=P, Y=Y, M=M, pcols=np.array(['p_flight', 'y', 'z', 't', 'sy', 'sz', 'st']))
+    np.savez(a.out, P=P, Y=Y, M=M, floor_z=geometry_for_floor(float(Z['floor_z']) if 'floor_z' in Z else -0.21).floor_z,
+             ball_radius=float(Z['ball_radius']) if 'ball_radius' in Z else .105,
+             pcols=np.array(['p_flight', 'y', 'z', 't', 'sy', 'sz', 'st']))
     fl = Y[:, 0] > 0.5
     err = np.hypot(P[fl, 1] - Y[fl, 1], P[fl, 2] - Y[fl, 2])
     cl = np.isfinite(M[:, 5]) & fl

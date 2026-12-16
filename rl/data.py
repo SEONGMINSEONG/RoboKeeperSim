@@ -34,12 +34,20 @@ def chunk_geometry(fn):
         return str(z['geometry_id']) if 'geometry_id' in z else LEGACY_GEOMETRY
 
 
+def chunk_response_id(fn):
+    # Before explicit response metadata, all chunks used uncorrected raycasting.
+    with np.load(fn) as z:
+        return str(z['ball_response_id']) if 'ball_response_id' in z else 'raycast'
+
+
 def dataset_geometry(files):
     if not files:
         raise ValueError('No shot chunks found')
     versions = {chunk_geometry(fn) for fn in files}
     if len(versions) != 1:
         raise ValueError('Mixed beam geometries; keep legacy and SDK datasets in separate runs')
+    if len({chunk_response_id(fn) for fn in files}) != 1:
+        raise ValueError('Mixed ball responses; keep raycast and calibrated datasets in separate runs')
     return versions.pop()
 
 

@@ -32,7 +32,7 @@ KEY_KO = {'auto': '자동 연속', 'n': '슛 횟수', 'seed': '시드', 'rand_se
           'sp_knuckle': '무회전 포함', 'sp_straight': '직선 포함', 'sp_curve': '감아차기 포함', 'sp_topspin': '톱스핀 포함', 'sp_backspin': '백스핀 포함',
           'source': '명령 출처', 'ideal_delay': '이상 응답 지연', 'ideal_err': '이상 응답 구역 오차', 'over_limit': f'{ACCEPT_DEG:g}° 초과 명령', 'recovery_s': '복귀 대기', 'settle_s': '정착 시간',
           'tolerance': '정착 허용', 'target_rpm': '방어 RPM', 'return_rpm': '복귀 RPM', 'dead_time': '데드타임', 'v_max': '최고 속도', 'a_max': '최고 가속', 'limit': '목표각 한계',
-          'beam_div': '빔 발산', 'n_sub': '서브레이', 'range_noise': '거리 잡음', 'chunk': '청크', 'timing': 'bag 타이밍',
+          'empirical_ball': '실측 공 점군', 'beam_div': '빔 발산', 'n_sub': '서브레이', 'range_noise': '거리 잡음', 'chunk': '청크', 'timing': 'bag 타이밍',
           'timing_profile': '타이밍 측정 조건',
           'dropout_deg': '입사각 컷', 'lidar1': 'lidar1', 'lidar2': 'lidar2', 'floor_z': '바닥 z', 'goal_x': '골대 x',
           'goal_width': '골 폭', 'goal_height': '골 높이', 'goal_depth': '골 깊이', 'body_width': '몸통 폭', 'body_length': '몸통 길이',
@@ -162,6 +162,7 @@ def tabs(be, mode=None, start=False):
     ]
     tab_sensor = [
         _card('Airy 모델', 'wifi', [
+            _b('sensor.empirical_ball', '실측 공 점군 (실험)', tip='둘레 69 cm, 바닥 0 m 전용. 정지·비행 중 공의 빔별 반환 보정'),
             _f('sensor.beam_div', '빔 발산 반각', 0, 0.6, '%.2f°', 0.01, tip='서브레이 원뿔 반각. strongest 반환 선택'),
             _i('sensor.n_sub', '서브레이 수', 1, 13, slider=True),
             _f('sensor.range_noise', '거리 잡음 σ', 0, 0.05, '%.3f m', 0.001),
@@ -191,7 +192,7 @@ def tabs(be, mode=None, start=False):
             _f('scene.pivot_height', '피벗 높이', 0.1, 0.6, '%.2f m', 0.01),
             _f('scene.ball_radius', '공 반지름', 0.05, 0.15, '%.3f m', 0.001)]),
         _card('실내', 'house', [
-            _f('scene.floor_z', '바닥 z (base_link)', -0.5, 0.0, '%.2f m', 0.01, tip='기본 −0.21 m는 미측량 가정값. 공 배치·구역 각·충돌 판정에 함께 적용'),
+            _f('scene.floor_z', '바닥 z (base_link)', -0.5, 0.0, '%.2f m', 0.01, tip='기본 0 m: 라이다 빔 발사 원점이 바닥 위 5 cm. 바닥을 바꾸면 센서와의 상대 높이도 달라짐'),
             _f('scene.wall_y', '측벽 |y|', 2.0, 8.0, '%.1f m', 0.1),
             _f('scene.ceiling_z', '천장 z', 2.0, 6.0, '%.1f m', 0.1),
             _f('scene.wall_front_x', '전방 벽 x', 9.5, 20.0, '%.1f m', 0.1),
@@ -389,6 +390,7 @@ def summary_rows(be, mode_sel):
             ['robot', '키퍼', f'{SOURCE_KO.get(k["source"], k["source"])}' + (f' · 지연 {k["ideal_delay"]:.3f} s' if k['source'] in ('ideal', 'auto') else '')
              + f' · 데드타임 {k["dead_time"] * 1e3:.0f} ms · {k["v_max"]:.0f} °/s · ±{k["limit"]:g}° · 복귀 +{k["recovery_s"]:g} s'],
             ['wifi', '센서', f'발산 {se["beam_div"]:.2f}° × {se["n_sub"]} · 잡음 {se["range_noise"] * 100:.1f} cm · 청크 {se["chunk"]} · bag 타이밍 {"켬" if se["timing"] else "끔"}'
+             + (' · 실측 공 점군' if se.get('empirical_ball') else '')
              + ('' if se['lidar1'] and se['lidar2'] else ' · 발행 ' + ('lidar1 ' if se['lidar1'] else '') + ('lidar2' if se['lidar2'] else ''))],
             ['cube', '장면', f'바닥 {sc["floor_z"]:+.2f} · 골 {sc["goal_width"]:.2f}×{sc["goal_height"]:.2f} (깊이 {sc["goal_depth"]:.1f}) · 몸통 {sc["body_width"]:.2f}×{sc["body_length"]:.2f} 피벗 {sc["pivot_height"]:.2f}'],
             ['plug', 'ROS', ('발행 켬' + (' · 실기 스택 자동 (' + r['publish_mode'] + ')' if r['stack'] else '') + (' · P1 포착 대기' if r['wait_ready'] else '')) if r['enabled'] else '발행 끔 (단독)']]

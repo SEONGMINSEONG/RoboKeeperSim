@@ -85,6 +85,7 @@ def main():
                 node.publish_event('shot_skip', dict(shot_id=i, reason='solve_failed', target=target.tolist()))
                 continue
             plan = dict(shot_id=i, pos=p1.tolist(), vel=r['vel'].tolist(), spin_z=0.0, target=target.tolist(), speed_x=sp,
+                        floor_z=float(eng.scene.p['floor_z']), ball_radius=float(eng.scene.p['ball_radius']),
                         t_cross=float(r['t_cross']), cross=r['cross'].tolist())
             eng.command_keeper(0.0)
             eng.place_ball(p1)

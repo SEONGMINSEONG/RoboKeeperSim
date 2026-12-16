@@ -31,7 +31,7 @@ def airy_types():
 
 class Scene:
     def __init__(self):
-        self.p = dict(floor_z=-.21, goal_x=-.1, body_x=-.3, body_width=.55,
+        self.p = dict(floor_z=0., goal_x=-.1, body_x=-.3, body_width=.55,
                       body_depth=.2, body_length=2.3, pivot_height=.26,
                       ball_radius=.105, wall_front_x=12.3)
         self.pivot = np.array([-.3, 0., .05])

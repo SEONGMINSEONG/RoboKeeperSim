@@ -8,11 +8,11 @@
 
 시나리오 YAML:
   duration: 3.0                 # 초
-  scene: {floor_z: -0.21, ...}  # scene.DEFAULT_PARAMS 덮어쓰기
+  scene: {floor_z: 0.0, ...}    # scene.DEFAULT_PARAMS 덮어쓰기
   sensor: {beam_div_deg: 0.25, range_noise_sd: 0.01, chunk_blocks: 10}
   ball:
     mode: static | shot
-    pos: [8.5, 0.0, -0.105]    # static: 중심. shot: 출발 중심
+    pos: [8.5, 0.0, 0.105]     # static: 중심. shot: 출발 중심
     on_ground: true            # z 를 scene.floor_z + ball_radius 로 계산
     vel: [-15, 0.5, 4.0]        # shot: 초기 속도 (또는 target + speed_x 로 solve)
     target: [0.0, -0.9, 0.8]    # shot(solve): 골라인 x=goal_x 통과점
@@ -37,7 +37,7 @@ def setup_engine(cfg, pattern):
                  timing_profile=cfg.get('timing_profile'), seed=int(cfg.get('seed', 0)))
     b = cfg.get('ball') or {}
     mode = b.get('mode', 'static')
-    plan = dict(mode=mode)
+    plan = dict(mode=mode, floor_z=float(eng.scene.p['floor_z']), ball_radius=float(eng.scene.p['ball_radius']))
     pos = np.array(b.get('pos', [8.5, 0.0, eng.scene.p['floor_z'] + eng.scene.p['ball_radius']]), dtype=float)
     if mode in ('static', 'shot'):
         if pos.shape != (3,) or not np.isfinite(pos).all():

@@ -76,10 +76,28 @@ def test_sparse_subray_selection_does_not_multiply_infinity_by_zero():
     assert np.isfinite(incident).all() and (weight > 0).all()
 
 
-def test_simulator_mounts_use_requested_equal_heights():
+def test_simulator_mounts_put_nominal_optical_origins_at_requested_5cm():
     from rk_sim.engine import DEFAULT_MOUNTS
-    assert DEFAULT_MOUNTS['lidar1']['xyz'] == [0., .19, .05]
-    assert DEFAULT_MOUNTS['lidar2']['xyz'] == [.004201279999114283, -.18870097375652406, .05]
+    tree = ast.parse((ROOT/'rk_sim/scene.py').read_text())
+    defaults = next(n.value for n in tree.body if isinstance(n, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == 'DEFAULT_PARAMS' for t in n.targets))
+    floor = ast.literal_eval(next(k.value for k in defaults.keywords if k.arg == 'floor_z'))
+    assert floor == 0.
+    for key, mount in DEFAULT_MOUNTS.items():
+        roll, pitch, yaw = mount['rpy']
+        rx = np.array([[1.,0.,0.],[0.,np.cos(roll),-np.sin(roll)],[0.,np.sin(roll),np.cos(roll)]])
+        ry = np.array([[np.cos(pitch),0.,np.sin(pitch)],[0.,1.,0.],[-np.sin(pitch),0.,np.cos(pitch)]])
+        rz = np.array([[np.cos(yaw),-np.sin(yaw),0.],[np.sin(yaw),np.cos(yaw),0.],[0.,0.,1.]])
+        rotation = rz @ ry @ rx
+        nominal = np.array(mount['xyz']) + rotation @ [0., 0., RZ_M]
+        assert nominal[2] - floor == pytest.approx(.05, abs=1e-12)
+        _, origins, _, _ = ray_table(load_calibration(key), 900)
+        world_origins = origins @ rotation.T + mount['xyz']
+        # Retaining L2's measured roll/pitch causes a small rotation-height variation.
+        tolerance = 1e-12 if key == 'lidar1' else .000095
+        assert np.max(np.abs(world_origins[..., 2] - floor - .05)) < tolerance
+    assert DEFAULT_MOUNTS['lidar1']['xyz'][:2] == [0., .19]
+    assert DEFAULT_MOUNTS['lidar2']['xyz'][:2] == [.004201279999114283, -.18870097375652406]
     assert DEFAULT_MOUNTS['lidar2']['rpy'] == [.009391437767053822, .000956327653796718, .004774611179757409]
     launch = (ROOT/'launch/sim_stack.launch.py').read_text()
     assert "HERE.parent / 'config/sim_dual_lidar_calibration.yaml'" in launch

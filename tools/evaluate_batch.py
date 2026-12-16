@@ -5,7 +5,7 @@ import argparse, json, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from evaluate_shot import screen_angle_deg, zone_of, blocked  # noqa: E402
+from evaluate_shot import screen_angle_deg, zone_of, blocked, floor_z_from_plan, BALL_R  # noqa: E402
 
 
 def split_shots(recs):
@@ -28,7 +28,8 @@ def eval_shot(shot):
         return dict(status='no_launch')
     t0 = launch['t_launch_wall']
     cross = plan['cross']
-    gt_angle = screen_angle_deg(cross[1], cross[2])
+    floor_z = floor_z_from_plan(plan)
+    gt_angle = screen_angle_deg(cross[1], cross[2], floor_z)
     gt_zone = zone_of(gt_angle)
     t_cross = t0 + plan['t_cross']
     status = []
@@ -41,7 +42,7 @@ def eval_shot(shot):
     cmds = [s for s in status if s.get('command_angle') is not None and s.get('point') and s['t_wall'] >= t0]
     before_cross = [s for s in cmds if s['t_wall'] <= t_cross + 0.02]
     keeper = [(r['t_wall'], r['deg']) for r in recs if r['kind'] == 'gt_keeper']
-    out = dict(status='ok', gt_zone=gt_zone, gt_angle=round(gt_angle, 1), cross_y=round(cross[1], 2), cross_h=round(cross[2] + 0.21, 2),
+    out = dict(status='ok', gt_zone=gt_zone, gt_angle=round(gt_angle, 1), cross_y=round(cross[1], 2), cross_h=round(cross[2] - floor_z, 2),
                speed=round(plan['speed_x'], 1), t_cross=round(plan['t_cross'], 3))
     out['n_cmds'] = len(cmds)
     out['first_cmd_s'] = round(cmds[0]['t_wall'] - t0, 3) if cmds else None
@@ -52,7 +53,7 @@ def eval_shot(shot):
     out['zone_err'] = (abs(out['zone_at_cross'] - gt_zone) if last else None)
     if keeper:
         k_at = min(keeper, key=lambda kv: abs(kv[0] - t_cross))
-        blk, geo = blocked(cross[1], cross[2], k_at[1])
+        blk, geo = blocked(cross[1], cross[2], k_at[1], floor_z, float(plan.get('ball_radius', BALL_R)))
         out.update(keeper_at_cross=round(k_at[1], 1), blocked=blk, clearance=round(geo['clearance'], 3))
     ready = any(r['kind'] == 'ready_point' for r in recs)
     recpts = sum(1 for r in recs if r['kind'] == 'record_point')

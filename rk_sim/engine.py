@@ -24,19 +24,29 @@ DEFAULT_MOUNTS = {
 
 
 class Engine:
+    ball_response = None
+
     def __init__(self, pattern_npz, scene_params=None, mounts=None, phase_s=None, sensor_kw=None, timing=None, timing_enabled=True,
                  ball_params=None, keeper=None, seed=0, timing_profile=None):
         # Pure timing/history tests can import the engine without loading CUDA.
         from . import rgl, scene as sc, airy
 
+        kw = dict(chunk_blocks=15, range_noise_sd=0.01, beam_div_deg=0.2)
+        kw.update(sensor_kw or {})
+        if kw.pop('empirical_ball', False):
+            from .ball_response import BallResponse, RADIUS
+            params = dict(sc.DEFAULT_PARAMS, **(scene_params or {}))
+            if (not np.isclose(params['ball_radius'], RADIUS, rtol=0., atol=1e-6)
+                    or params['floor_z'] != 0. or mounts is not None
+                    or (ball_params is not None and (abs(ball_params.radius-RADIUS) > 1e-6 or ball_params.floor_z != 0.))):
+                raise ValueError('Empirical Airy mode requires default mounts, floor 0, 69 cm circumference and GPU capture')
+            self.ball_response = BallResponse(seed)
         rgl.configure_logging()
         self.scene = sc.Scene(scene_params)
         mounts = mounts or DEFAULT_MOUNTS
         from .timing import TimingModel
         self.timing = timing if isinstance(timing, TimingModel) else TimingModel(
             timing, seed=seed, enabled=timing_enabled, profile=timing_profile)
-        kw = dict(chunk_blocks=15, range_noise_sd=0.01, beam_div_deg=0.2)
-        kw.update(sensor_kw or {})
         self.sensors = {}
         for key, m in mounts.items():
             T = airy.pose_xyz_rpy(m['xyz'], m['rpy'])
@@ -224,6 +234,10 @@ class Engine:
         t0 = self.next_frame[key]
         s = self.sensors[key]
         fr = s.capture(t0, scene_update=self.scene_update)
+        if self.ball_response is not None:
+            self._ensure_physics(float(fr.timestamp.max()))
+            centers, grounded = self._world.ball_samples(fr.timestamp.ravel())
+            self.ball_response.apply(s, fr, centers, grounded)
         self.next_frame[key] = t0 + self.period
         # 실기 타이밍: 헤더 지터, 앞/뒤 블록 결손, 헤더 이동, 발행 지연
         ev = self.timing.stamp_frame(key, t0, block_dt=s.p.block_dt)

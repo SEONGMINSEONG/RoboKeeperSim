@@ -126,6 +126,27 @@ class WorldTimeline:
     def remove_ball(self):
         self._ball_event(None, None)
 
+    def ball_samples(self, times):
+        """Read the same piecewise-linear history as sample(), including mid-scan events."""
+        times = np.asarray(times, float)
+        if (times.ndim != 1 or not np.isfinite(times).all()
+                or np.any(times < self._times[0]-1e-10) or np.any(times > self.time+1e-10)):
+            raise ValueError('Ball sample outside simulated history')
+        centers = np.full((len(times), 3), np.nan)
+        grounded = np.zeros(len(times), bool)
+        event = np.searchsorted(self._ball_times, times, side='right') - 1
+        for i in np.unique(event):
+            ball, position = self._balls[max(i, 0)]
+            mask = event == i
+            if ball is not None:
+                h = np.asarray(ball.history)
+                for axis in range(3):
+                    centers[mask, axis] = np.interp(times[mask], h[:, 0], h[:, axis+1])
+            elif position is not None:
+                centers[mask] = position
+                grounded[mask] = abs(position[2]-self.ball_params.floor_z-self.ball_params.radius) < 1e-6
+        return centers, grounded
+
     def sample(self, t):
         """Read an acquired state, including retired balls, without any mutation."""
         t = self._validate_time(t)

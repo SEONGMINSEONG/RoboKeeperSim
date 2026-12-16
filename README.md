@@ -63,8 +63,10 @@ ROS 2 Humble 이 깔려 있으면 토픽을 바로 내보내고 `/robokeeper/inf
 
 ## 센서
 
+센서 탭에서 [실측 공 점군 (실험)](docs/empirical_ball.md)을 켜면 공의 채널별 반환과 거리를 실측 기록에 맞춰 보정합니다. 일반 실행의 기본값은 광선 추적입니다. 학습 데이터 생성기와 내장 추론은 실측 보정이 기본이며 `--no-empirical-ball`로 끌 수 있습니다.
+
 라이다는 [RGL](https://github.com/RobotecAI/RobotecGPULidar)로 GPU 광선 추적을 합니다. 빔은 저장된 원시 발사 방위각·장치별 DIFOP 각도표·SDK 광학 원점으로 만들고, 발행 타이밍과 결손 패턴은 bag 측정값을 사용합니다.
-장착 TF는 `config/sim_dual_lidar_calibration.yaml`이며 두 센서 Z는 사용자 지정 0.05m입니다. [검증 범위와 결과](docs/airy_beam_validation_20261203.md)를 참고하세요. 느린 부분(레이캐스트 → 서브레이 strongest 선택 → 조직화 프레임)은 C++ 로 옮겨 두 센서를 실시간보다 빠르게 돌립니다.
+장착 TF는 `config/sim_dual_lidar_calibration.yaml`이며 두 센서의 명목 빔 발사 원점이 바닥 위 5cm가 되도록 SDK 광학 오프셋을 뺀 TF 높이를 사용합니다. 기본 바닥은 Z=0m이고, 바닥 위 공 중심은 Z≈0.1098m입니다. 라이다2의 기존 회전은 유지하므로 회전 광학 원점은 명목 높이 주위에서 약 ±0.095mm 변합니다. 바닥 값을 별도로 바꾸면 센서와의 상대 높이도 달라집니다. [검증 범위와 결과](docs/airy_beam_validation_20261203.md)를 참고하세요. 느린 부분(레이캐스트 → 서브레이 strongest 선택 → 조직화 프레임)은 C++ 로 옮겨 두 센서를 실시간보다 빠르게 돌립니다.
 
 | 항목 | 내용 |
 |---|---|
