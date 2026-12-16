@@ -9,6 +9,7 @@ import os
 import numpy as np
 
 from . import ball as ballmod
+from .indoor400 import RADIUS_M, indoor_params
 from .engine import Engine
 from . import shots as shotprof
 from . import mocap
@@ -37,7 +38,7 @@ DEFAULT_COND = dict(
     scene=dict(floor_z=DEFAULT_PARAMS['floor_z'], goal_x=-0.10, goal_width=2.90, goal_height=1.95, goal_depth=1.8,
                body_width=DEFAULT_PARAMS['body_width'], body_length=DEFAULT_PARAMS['body_length'],
                body_front_x=DEFAULT_PARAMS['body_x'] + DEFAULT_PARAMS['body_depth']/2,
-               body_depth=DEFAULT_PARAMS['body_depth'], pivot_height=DEFAULT_PARAMS['pivot_height'], ball_radius=DEFAULT_PARAMS['ball_radius'], platform=False, rails=False,
+               body_depth=DEFAULT_PARAMS['body_depth'], pivot_height=DEFAULT_PARAMS['pivot_height'], ball_radius=RADIUS_M, platform=False, rails=False,
                wall_y=4.5, ceiling_z=3.3, wall_front_x=12.3),
     ros=dict(enabled=True, stack=False, publish_mode='active', difop=True, wait_ready=True, ready_timeout=8.0),
 )
@@ -62,6 +63,10 @@ def scene_params(c):
     for k in ('floor_z', 'goal_x', 'goal_width', 'goal_height', 'goal_depth', 'body_width', 'body_length', 'pivot_height',
               'ball_radius', 'wall_y', 'ceiling_z', 'wall_front_x'):
         p[k] = float(s[k])
+    # Airy returns were fitted with a 69 cm circumference. Keep the configured
+    # indoor radius when the sensor mode is switched back off.
+    if c.get('sensor', {}).get('empirical_ball') and p['ball_radius'] == RADIUS_M:
+        p['ball_radius'] = ballmod.DEFAULT_BALL_RADIUS
     p['body_depth'] = float(s.get('body_depth', p['body_depth']))
     p['body_x'] = float(s.get('body_front_x', .10)) - p['body_depth']/2
     p['platform'] = dict(x=(1.6, 2.3), y=(-1.5, 1.5), z_top=0.094, thickness=0.03, ignored_by_sensor=2) if s['platform'] else None
@@ -82,7 +87,10 @@ def make_engine(cond, seed=0):
     kw = dict(empirical_ball=bool(s.get('empirical_ball', False)),
               chunk_blocks=int(s['chunk']), range_noise_sd=float(s['range_noise']), beam_div_deg=float(s['beam_div']),
               n_subrays=int(s['n_sub']), dropout_incident_deg=float(s['dropout_deg']))
-    eng = Engine(PATTERN, scene_params=scene_params(c), sensor_kw=kw, timing_enabled=bool(s['timing']),
+    scene = scene_params(c)
+    ball_params = indoor_params(floor_z=scene['floor_z'], radius=scene['ball_radius'])
+    eng = Engine(PATTERN, scene_params=scene, ball_params=ball_params, sensor_kw=kw,
+                 timing_enabled=bool(s['timing']),
                  timing_profile=s.get('timing_profile', 'historical_20261110'), keeper=keeper, seed=seed)
     eng.remove_ball()
     eng.scene.set_keeper_angle(eng.keeper.angle)       # 실기 영점(0°)에서 시작

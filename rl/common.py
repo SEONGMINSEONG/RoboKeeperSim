@@ -17,7 +17,9 @@ CROP_NPZ = os.path.join(ROOT, 'rl', 'crop_index_sdk.npz')
 def training_condition(empirical_ball=True, timing_profile='historical_20261110'):
     """Same physical scene for data generation, simulated inference and response ablations."""
     from rk_sim.runner import DEFAULT_COND, merge_cond
+    from rk_sim.ball import DEFAULT_BALL_RADIUS
     return merge_cond(DEFAULT_COND, dict(
+        scene=dict(ball_radius=DEFAULT_BALL_RADIUS),  # Match the Airy reference with either sensor model.
         shot=dict(hold=0.0, settle=0.2, interval=0.0, warmup=0.0),
         keeper=dict(source='none'), ros=dict(enabled=False),
         sensor=dict(empirical_ball=empirical_ball, timing_profile=timing_profile)))

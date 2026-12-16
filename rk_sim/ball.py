@@ -2,7 +2,7 @@
 
 중력, 공기 저항(Cd), 마그누스(spin ratio 비례, 상한), 바닥 반발·굴림 감속. RK4, dt 기본 1 ms.
 좌표계 = base_link: x 전방(필드 쪽), 공은 +x 에서 -x 방향(골대 쪽)으로 온다. 바닥 z = floor_z.
-실기 문서가 밝힌 대로 이 계수들은 실측으로 보정된 값이 아니다.
+앱은 indoor400에서 낙하 시험으로 보정한 값을 전달한다. 독립 실행용 기본값은 유지한다.
 """
 from bisect import bisect_right
 
@@ -20,6 +20,8 @@ class BallParams:
         self.restitution, self.ground_friction = restitution, ground_friction
         self.magnus_slope, self.magnus_max = magnus_slope, magnus_max
         self.floor_z = floor_z
+        self.floor_impact = None
+        self.single_bounce = False
         self.area = np.pi * radius ** 2
 
 
@@ -106,8 +108,12 @@ class Ball:
                     self.rolling = True
                     self.vel[2] = 0.0
                 else:
-                    self.vel[2] = -self.vel[2] * p.restitution
-                    self.vel[:2] *= 0.95
+                    impact = p.floor_impact
+                    if impact is None:
+                        self.vel[2] = -self.vel[2] * p.restitution
+                        self.vel[:2] *= 0.95
+                    else:
+                        impact(self.vel, self.spin, p)
                     self.bounces += 1
         if self.collider is not None:
             self.pos, self.vel, hit = self.collider(self.pos, self.vel)
@@ -172,7 +178,22 @@ def solve_shot(start, target, speed_x, spin=0.0, params=None, goal_x=0.0, mode='
     start = np.asarray(start, float); target = np.asarray(target, float)
     travel = (start[0] - goal_x) / speed_x
     vy = (target[1] - start[1]) / travel
-    if mode == 'roll':
+    single = mode == 'bounce' and p.single_bounce
+    if single:
+        # Seed Newton on the late, single-contact branch of two parabolas.
+        # h = g/2 * ((1+e)*t_hit - T)*(T-t_hit) for a ground-level start.
+        # The full integrator below still decides whether the shot is valid.
+        down = max(1.0, -acceleration(np.array([-speed_x, vy, 0.]), spin_v, p)[2])
+        drag = p.rho * p.cd * p.area / (2 * p.mass)
+        # Seed only: first-order drag and 2.5% allowance for horizontal loss.
+        duration = travel * (1 + .5 * drag * speed_x * travel + .025)
+        height = max(0., target[2] - p.floor_z - p.radius)
+        e = p.restitution
+        disc = e*e - 8 * (1+e) * height / (down * duration**2)
+        # Stay off the zero-slope vertex when estimating the initial Jacobian.
+        hit_time = duration * (2 + e + max(.02, disc)**.5) / (2 * (1 + e))
+        vz = .5 * down * hit_time
+    elif mode == 'roll':
         vz = 0.0
     elif mode == 'bounce':
         vz = 1.5
@@ -185,6 +206,8 @@ def solve_shot(start, target, speed_x, spin=0.0, params=None, goal_x=0.0, mode='
         a = run(vy, vz)
         if not a['ok']:
             return dict(ok=False, reason=a.get('reason', 'fail'))
+        if single and (vz <= 0 or a['bounces'] > 1 or a['ball'].rolling):
+            return dict(ok=False, reason='not_single_bounce')
         ey, ez = a['cross'][1] - target[1], a['cross'][2] - target[2]
         if np.hypot(ey, ez) < tol:
             if mode == 'bounce' and a['bounces'] < 1:
@@ -193,10 +216,12 @@ def solve_shot(start, target, speed_x, spin=0.0, params=None, goal_x=0.0, mode='
                        t_cross=a['t_cross'], cross=a['cross'], bounces=a['bounces'], error_m=float(np.hypot(ey, ez)))
             if knuckle is not None:                       # 실제 궤적(너클 포함)
                 k = simulate_shot(start, out['vel'], spin_v, p, goal_x, knuckle=knuckle)
+                if single and (not k['ok'] or k['bounces'] != 1 or k['ball'].rolling):
+                    return dict(ok=False, reason='knuckle_not_single_bounce')
                 if k['ok']:
                     out['t_cross'], out['cross'], out['bounces'] = k['t_cross'], k['cross'], k['bounces']
             return out
-        h = 0.08
+        h = 0.025 if single else 0.08
         b = run(vy + h, vz)
         if not b['ok']:
             return dict(ok=False, reason='jacobian_y')

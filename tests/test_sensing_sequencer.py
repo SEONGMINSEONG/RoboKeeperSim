@@ -213,3 +213,27 @@ def test_policy_command_on_rounded_publication_tick_never_rewinds(runner):
     assert .0503 <= e.keeper.last_target_t <= .0513
     assert e.keeper.angle < 0 and e.keeper.state == 'DEFEND'
     assert seq.rec.cmds[0][0] == pytest.approx(.0503)
+
+
+@pytest.mark.parametrize("empirical,radius,expected", [
+    (False, None, .105), (True, None, .69 / (2 * np.pi)), (False, .12, .12),
+])
+def test_app_uses_measured_physics_with_active_geometry(runner, monkeypatch, empirical, radius, expected):
+    captured = {}
+
+    def factory(pattern, **kwargs):
+        captured.update(kwargs)
+        return engine()
+
+    monkeypatch.setattr(runner, 'Engine', factory)
+    cond = runner.merge_cond(runner.DEFAULT_COND, dict(
+        shot=dict(kicker=False), sensor=dict(empirical_ball=empirical), scene=dict(floor_z=0.)))
+    if radius is not None:
+        cond['scene']['ball_radius'] = radius
+    runner.make_engine(cond)
+    params = captured['ball_params']
+    assert params.mass == .4 and params.restitution == .79
+    assert params.single_bounce and callable(params.floor_impact)
+    assert params.floor_z == captured['scene_params']['floor_z'] == 0.
+    assert params.radius == captured['scene_params']['ball_radius'] == pytest.approx(expected)
+    assert cond['scene']['ball_radius'] == (radius or .105)
