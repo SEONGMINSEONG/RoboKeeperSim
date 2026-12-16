@@ -164,3 +164,27 @@ def test_default_static_scenario_starts_on_floor(scenario_runner):
 def test_scenario_rejects_invalid_positions(scenario_runner, position):
     with pytest.raises(ValueError, match='finite coordinates'):
         scenario_runner.setup_engine(dict(ball=dict(pos=position)), None)
+
+
+@pytest.mark.parametrize("empirical,radius,expected", [
+    (False, None, .105), (True, None, .69 / (2 * np.pi)), (False, .12, .12),
+])
+def test_app_uses_measured_physics_with_active_geometry(runner, monkeypatch, empirical, radius, expected):
+    captured = {}
+
+    def factory(pattern, **kwargs):
+        captured.update(kwargs)
+        return engine()
+
+    monkeypatch.setattr(runner, 'Engine', factory)
+    cond = runner.merge_cond(runner.DEFAULT_COND, dict(
+        shot=dict(kicker=False), sensor=dict(empirical_ball=empirical), scene=dict(floor_z=0.)))
+    if radius is not None:
+        cond['scene']['ball_radius'] = radius
+    runner.make_engine(cond)
+    params = captured['ball_params']
+    assert params.mass == .4 and params.restitution == .79
+    assert params.single_bounce and callable(params.floor_impact)
+    assert params.floor_z == captured['scene_params']['floor_z'] == 0.
+    assert params.radius == captured['scene_params']['ball_radius'] == pytest.approx(expected)
+    assert cond['scene']['ball_radius'] == (radius or .105)
