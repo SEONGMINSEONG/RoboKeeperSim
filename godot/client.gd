@@ -72,6 +72,11 @@ var btn_series: Button
 var toggles := {}
 var dash := {}
 var dash_panel: PanelContainer
+var ordinary_stats: VBoxContainer
+var reward_plot: Control
+var reward_values := PackedFloat32Array()
+var p2_stats: VBoxContainer
+var shot_controls: Array = []
 var legend_box: VBoxContainer
 var help_layer: Control
 var start_ui: Control
@@ -1111,9 +1116,9 @@ func _build_playbar() -> void:
 	var b1 := K.btn(K.ic(K.I_ROTATE), "재시작 (R): 바뀐 조건으로 장면·센서 다시 만들기")
 	b1.pressed.connect(func(): _on_action("restart"))
 	h.add_child(b1)
+	shot_controls = [bp, bk, btn_series, b1]
 	lbl_time = K.chip("", K.TEXT)
 	lbl_src = K.chip("", K.SCC)
-	lbl_src.tooltip_text = "키퍼 명령 출처: ROS MLP 토픽 / 이상 응답 / 수동"
 	lbl_src.mouse_filter = Control.MOUSE_FILTER_PASS
 	lbl_ros = K.chip("", K.MUTED)
 	lbl_ros.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -1164,6 +1169,27 @@ func _build_dashboard() -> void:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 6)
 	dash_panel.add_child(v)
+	ordinary_stats = v
+	p2_stats = VBoxContainer.new()
+	p2_stats.visible = false
+	p2_stats.add_theme_constant_override("separation", 9)
+	dash_panel.add_child(p2_stats)
+	K.section(p2_stats, K.I_BULLSEYE, "연속 지령  ·  스캔별 구역", K.TEAL)
+	var zones := HBoxContainer.new()
+	p2_stats.add_child(zones)
+	_kpi(zones, "p2_initial", "첫 지령", K.TEXT, 32)
+	_kpi(zones, "p2_guess", "최신 지령", K.SCC, 32)
+	_kpi(zones, "p2_truth", "정답 구역", K.OK, 32)
+	for key in ["p2_motor", "p2_result", "p2_live", "p2_first", "p2_summary", "p2_history"]:
+		var line := K.label("", K.TEXT, 15)
+		dash[key] = line
+		p2_stats.add_child(line)
+	dash["reward_title"] = K.label("보상 기록 대기 중", K.TEAL, 14)
+	p2_stats.add_child(dash["reward_title"])
+	reward_plot = Control.new()
+	reward_plot.custom_minimum_size.y = 58
+	reward_plot.draw.connect(_draw_rewards)
+	p2_stats.add_child(reward_plot)
 	K.section(v, K.I_FUTBOL, "공 · 슛", K.WARN)
 	var r1 := HBoxContainer.new()
 	v.add_child(r1)
@@ -1222,6 +1248,83 @@ func _build_dashboard() -> void:
 		legend_box.add_child(h)
 	_ignore_mouse(dash_panel)
 
+func _command_history(commands: Array) -> String:
+	# Keep repeats. Wrap long trajectories without widening the dashboard.
+	var lines := PackedStringArray()
+	for i in range(0, commands.size(), 7):
+		var row := PackedStringArray()
+		for j in range(i, mini(i + 7, commands.size())):
+			row.append(str(int(commands[j])))
+		lines.append(" → ".join(row))
+	return "\n".join(lines)
+
+func _draw_rewards() -> void:
+	var size := reward_plot.size
+	var lo := 0.0
+	var hi := 1.0
+	for value in reward_values:
+		lo = minf(lo, value)
+		hi = maxf(hi, value)
+	var scale_y := (size.y - 8.0) / (hi - lo)
+	var zero := 4.0 + hi * scale_y
+	reward_plot.draw_line(Vector2(0, zero), Vector2(size.x, zero), Color(K.MUTED, 0.5))
+	var pts := PackedVector2Array()
+	for i in reward_values.size():
+		pts.append(Vector2(3 + i*(size.x-6)/maxi(1, reward_values.size()-1), zero-reward_values[i]*scale_y))
+	if pts.size() > 1:
+		reward_plot.draw_polyline(pts, K.TEAL, 2.0, true)
+	if not pts.is_empty():
+		reward_plot.draw_circle(pts[-1], 3.0, K.TEAL)
+
+func _update_p2(p: Dictionary, sh: Dictionary) -> void:
+	var rewards: Array = p.get("rewards", [])
+	reward_values.clear()
+	var total := 0.0
+	for i in rewards.size():
+		total += float(rewards[i])
+		if i >= 8:
+			total -= float(rewards[i-8])
+		reward_values.append(total/mini(i+1, 8))
+	reward_plot.queue_redraw()
+	dash["reward_title"].text = ("보상  ·  8슛 이동평균  %+.2f" % reward_values[-1]) if not reward_values.is_empty() else "첫 슛 보상 대기 중"
+	var shot: Dictionary = sh.get("shot", {})
+	var commands: Array = p.get("commands", [])
+	var guess = shot.get("zone_cmd")
+	var truth = shot.get("gt_zone")
+	dash["p2_initial"].text = str(int(commands[0])) if not commands.is_empty() else "—"
+	dash["p2_guess"].text = str(int(guess)) if guess != null else "—"
+	dash["p2_truth"].text = str(int(truth)) if truth != null else "—"
+	var result: Label = dash["p2_result"]
+	var labels := {"early": "이동 전 출력", "correct": "첫 스캔 정답", "wrong": "첫 스캔 오답", "late": "지령 지연", "missing": "지령 누락"}
+	var outcome = p.get("current_outcome")
+	result.text = "움직임 관측 중" if not shot.is_empty() else "슛 대기 중"
+	result.add_theme_color_override("font_color", K.MUTED)
+	if not commands.is_empty():
+		var changes := 0
+		for i in range(1, commands.size()):
+			if commands[i] != commands[i - 1]:
+				changes += 1
+		result.text = "지령 %d회  ·  변경 %d회" % [commands.size(), changes]
+		result.add_theme_color_override("font_color", K.OK if guess == truth else K.WARN)
+	if labels.has(outcome):
+		result.text = labels[outcome] + ("  ·  " + result.text if not commands.is_empty() else "")
+		result.add_theme_color_override("font_color", K.OK if outcome == "correct" else K.WARN)
+	dash["p2_motor"].text = "가상 모터  ·  현재 %+.1f°  /  목표 %+.1f°" % [float(st.get("keeper_deg", 0.0)), float(st.get("keeper_target", 0.0))]
+	dash["p2_live"].text = _command_history(commands)
+	var last = p.get("last")
+	dash["p2_first"].text = "첫 슛 진행 중"
+	dash["p2_summary"].text = ""
+	dash["p2_history"].text = ""
+	if last != null:
+		dash["p2_first"].text = "완료 #%d  ·  %s  ·  보상 %+.2f" % [int(last["shot"]), labels[last["outcome"]], float(last["reward"])]
+		var line := "정답 %d구역  ·  변경 %d회" % [int(last["truth"]), int(last["changes"])]
+		if last["ms"] != null:
+			line += "\n첫 지령  ·  킥 기준 %+.0f ms" % float(last["ms"])
+		dash["p2_summary"].text = line
+		if not p.get("showing_last", false):
+			dash["p2_history"].text = _command_history(last["commands"])
+
+
 func _ignore_mouse(n: Node) -> void:
 	if n is Control:
 		(n as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1268,7 +1371,7 @@ func _build_help() -> void:
 		c.custom_minimum_size = Vector2(130, 0)
 		gr.add_child(c)
 		gr.add_child(K.label(it[1]))
-	v.add_child(K.label("골문 평면의 초록 부채꼴 = 정답 구역, 보라 = 명령 구역, 하늘색 선 = 키퍼 목표각. 공에 맞은 점은 빨강.", K.MUTED, 13))
+	v.add_child(K.label("골문 평면의 초록 부채꼴 = 정답 구역, 보라 = 명령 또는 최신 지령 구역, 하늘색 선 = 키퍼 목표각. 공에 맞은 점은 빨강.", K.MUTED, 13))
 	var b := K.primary(K.btn("닫기"))
 	b.pressed.connect(func(): help_layer.visible = false)
 	v.add_child(b)
@@ -1299,6 +1402,19 @@ func _update_ui() -> void:
 	else:
 		lbl_stack.visible = false
 	btn_series.set_pressed_no_signal(bool(sh.get("auto", false)))
+	var predicting := st.has("p2")
+	ordinary_stats.visible = not predicting
+	p2_stats.visible = predicting
+	for button in shot_controls:
+		button.visible = not predicting
+	if predicting:
+		lbl_src.text = "연속 지령 학습" if st["p2"]["training"] else "연속 지령 평가"
+		if st["p2"].get("validating", false):
+			lbl_src.text = "학습 중 자동 검증"
+		lbl_src.tooltip_text = "움직임을 감지한 뒤에는 같은 구역이어도 스캔마다 지령을 냅니다. 가상 모터가 지령을 따라 회전합니다. 실기 전송은 꺼져 있습니다."
+		_update_p2(st["p2"], sh)
+		return
+	lbl_src.tooltip_text = "키퍼 명령 출처: ROS MLP 토픽 / 이상 응답 / 수동"
 	# 공 · 슛
 	var br = st.get("ball_ros")
 	if typeof(br) == TYPE_ARRAY:
