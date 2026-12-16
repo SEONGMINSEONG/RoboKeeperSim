@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Refit only the existing point policy's motion-onset head, offline."""
+import argparse
+import hashlib
+from pathlib import Path
+import sys
+
+import torch
+from torch.nn import functional as F
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rl.p2 import Policy
+from rl.p2_input import geometry_id, observe
+
+
+@torch.no_grad()
+def examples(net, rec, frames):
+    """Return hidden states and onset targets, varying the length of the waiting period."""
+    clouds = []
+    onset = None
+    for t, key, transform, frame in frames:
+        if t >= rec.t_cross:
+            break
+        points, idx = observe(frame, transform, key)
+        # Simulator labels never enter pool() or the recurrent state.
+        if onset is None:
+            labels = frame.entity.ravel()[idx]
+            stamp = frame.timestamp.ravel()[idx]
+            if ((labels == 6) & (stamp > rec.t_launch) & (stamp <= t)).any():
+                onset = len(clouds)
+        clouds.append(points)
+    if not clouds:
+        return
+    index = torch.arange(len(clouds)).repeat_interleave(torch.tensor(list(map(len, clouds))))
+    x, _ = net.pool(torch.cat(clouds), index, len(clouds))
+    k = len(x) if onset is None else onset
+    # Replay shorter and longer pre-motion prefixes. Never duplicate flight scans.
+    prefix, tail = x[:k//2], x[k:]
+    for ready in (x[:k], torch.cat([prefix, x[:k]]), x[k//2:k],
+                  torch.cat([prefix.repeat(4, 1), x[:k]]), x[max(0, k-2):k]):
+        states, _ = net.memory(torch.cat([ready, tail])[None])
+        yield states[0], torch.arange(states.size(1)) >= len(ready)
+
+
+def fit(records, source, output, provenance):
+    """Create a v4 warm start without carrying the previous optimizer into training."""
+    torch.set_num_threads(1)
+    source, output = Path(source), Path(output)
+    if source.resolve() == output.resolve():
+        raise ValueError('Choose a different output from the source checkpoint')
+    saved = torch.load(source, map_location='cpu', weights_only=True)
+    if saved.get('version') != 3 or saved.get('geometry') != geometry_id():
+        raise ValueError('Expected a compatible v3 point-policy checkpoint')
+    net = Policy()
+    net.load_state_dict(saved['model'])
+    net.eval().requires_grad_(False)
+    data = []
+    shots = 0
+    for rec, frames in records:
+        data.extend(examples(net, rec, frames))
+        shots += 1
+    if not data:
+        raise ValueError('No scans for calibration')
+    states, targets = (torch.cat(field).double() for field in zip(*data))
+    if targets.min() == targets.max():
+        raise ValueError('Calibration needs both stationary and moving observations')
+
+    head = net.commit.double().requires_grad_(True)
+    torch.nn.init.zeros_(head.weight)
+    torch.nn.init.zeros_(head.bias)
+    opt = torch.optim.LBFGS(head.parameters(), max_iter=120, line_search_fn='strong_wolfe',
+                            tolerance_change=1e-10)
+
+    def closure():
+        opt.zero_grad()
+        # False alarms before first motion cost twice as much as late scans.
+        loss = F.binary_cross_entropy_with_logits(head(states).flatten(), targets, weight=2.-targets)
+        loss = loss + 1e-4 * head.weight.square().sum()
+        if not torch.isfinite(loss):
+            raise FloatingPointError('Nonfinite onset loss')
+        loss.backward()
+        return loss
+
+    opt.step(closure)
+    head.float()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tmp = output.with_suffix('.tmp')
+    torch.save(dict(version=4, geometry=geometry_id(), model=net.state_dict(),
+                    source_shots=int(saved['shots']), source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                    calibration_shots=shots, provenance=provenance), tmp)
+    tmp.replace(output)
+    print(f'{shots} shots, {len(targets)} augmented scans, commit head only → {output}')
+    return net
+
+
+if __name__ == '__main__':
+    from rl.warm_data import samples
+
+    results = Path.home() / 'RoboKeeperSim_results'
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source', type=Path, default=results / 'oneshot/best.pt')
+    parser.add_argument('--out', type=Path, default=results / 'continuous/warm.pt')
+    parser.add_argument('--seed', type=int, default=31001)
+    parser.add_argument('--shots', type=int, default=120)
+    args = parser.parse_args()
+    fit(samples(args.seed, args.shots), args.source, args.out, dict(seed=args.seed, shots=args.shots))

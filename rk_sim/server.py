@@ -20,7 +20,7 @@ from .godot_link import GODOT_DIR, ROOT, export_scene, godot_bin, pack, to_g, xf
 from .runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond
 from .session import PRESETS, RESULTS, USER_DIR, RegressRun, TestSession, default_test, save_regression, scenario_dirs
 
-__version__ = '0.2.1'
+__version__ = '0.4.3'
 FONT_DIR = os.path.join(GODOT_DIR, 'fonts')
 LIVE_GROUPS, LIVE_KEYS = US.LIVE_GROUPS, US.LIVE_KEYS
 
@@ -139,6 +139,9 @@ class GodotLink:
 
 
 class Backend:
+    p2 = None
+    _learner = None
+
     def __init__(self, args):
         self.args = args
         self.cond = copy.deepcopy(DEFAULT_COND)
@@ -195,7 +198,9 @@ class Backend:
         self.gl.send({'type': 'hello', 'version': __version__, 'ros_domain': self.ros_domain,
                       'fonts': {'Medium': os.path.join(FONT_DIR, 'Pretendard-Medium.otf'), 'Bold': os.path.join(FONT_DIR, 'Pretendard-Bold.otf')},
                       'icons': os.path.join(FONT_DIR, 'Font_Awesome_6_Free-Solid-900.otf')})
-        if args.get('mode') in ('dev', 'test'):
+        if args.get('train_p2') or args.get('eval_p2'):
+            self.start_p2(bool(args.get('eval_p2')))
+        elif args.get('mode') in ('dev', 'test'):
             self.start_mode(args['mode'])
 
     # ------------------------------------------------------------ 설정
@@ -217,6 +222,8 @@ class Backend:
         self.regress_ros = bool(d.get('regress_ros', False))
 
     def _save_settings(self):
+        if self.p2 is not None:
+            return
         try:
             json.dump(dict(cond=self.cond, test=self.test, view=self.view, mode_sel=self.mode_sel, regress_ros=self.regress_ros),
                       open(self._settings_path(), 'w'), ensure_ascii=False, indent=1)
@@ -227,6 +234,8 @@ class Backend:
         line = f'{time.strftime("%H:%M:%S")} {msg}'
         print(line, flush=True)
         self.logs.append(line)
+        if self.p2 is not None and len(self.logs) > 2000:
+            del self.logs[:1000]
         self.pending_logs.append(line)
 
     def toast(self, text, kind='info', undo=False):
@@ -286,6 +295,85 @@ class Backend:
         return self._sc_cache[f][1]
 
     # ------------------------------------------------------------ 모드
+    def start_p2(self, evaluate):
+        if self.regress is not None and self.regress.running:
+            self.toast('회귀 실행이 끝나면 시작하세요', 'warn')
+            return
+        root = os.environ.get('RKSIM_RESULTS') or os.path.expanduser('~/RoboKeeperSim_results')
+        try:
+            from rl.p2 import Trainer, condition
+            trainer = Trainer(os.path.join(root, 'continuous'), evaluate)
+        except Exception as exc:
+            self.log(f'연속 지령 시작 실패 · {exc}')
+            self.toast(f'연속 지령 시작 실패 · {exc}', 'error')
+            return
+        if self.session is not None and not self.session.done:
+            self.finish_test('연속 지령 모드 전환', show=False)
+        self.stack_stop()
+        self._normal = (self.cond, self.view, self.mode_sel, self.rtf)
+        self.p2 = trainer
+        self._learner = None if evaluate else trainer
+        self._checks = []
+        self.cond = condition(trainer.seed)
+        self.view = dict(self.view, onboarded=True, zones=True, zone_fill=True, body=True, favorites=[])
+        self.mode, self.mode_sel, self.prev_mode = 'p2', 'dev', None
+        self.paused = False
+        self.dirty.update(ui=True, values=True, mode=True)
+        self.rebuild()
+        self.log(f'연속 지령 {"평가" if evaluate else "학습"} · 누적 {trainer.total}슛 · {trainer.root}')
+
+    def _after_p2_shot(self):
+        """Run fixed validation in the viewer without blocking input or duplicating GPU scenes."""
+        if self._learner is None:
+            return
+        from rl.p2 import Trainer, condition
+        from tools.train_early import VALIDATION_SEED, store_validation
+        from tools.train_monitor import INTERVAL, VALIDATION_SHOTS, history, plateau
+        from tools.eval_early import _result, _summary
+
+        learner = self._learner
+        if self.p2 is learner:
+            if learner.total % INTERVAL:
+                return
+            learner.save()
+            self.p2 = Trainer(learner.root, evaluate=True, write_log=False)
+            self._checks = []
+            self.cond = condition(VALIDATION_SEED)
+            self.log(f'가상 모터 고정 검증 시작 · {VALIDATION_SHOTS}슛')
+        else:
+            self._checks.append(_result(self.seq.rec, *self.p2.last_sequence)['learned'])
+            if len(self._checks) < VALIDATION_SHOTS:
+                return
+            stats = _summary(self._checks)
+            store_validation(learner, stats)
+            result = plateau(history(learner.root/'validation.jsonl'))
+            self.log(f"검증 첫 정답 {stats['accuracy']:.1%} · 보상 {stats['mean_reward']:+.2f} · 개선 정체 {result['stale']}/{result['patience']}회")
+            if result['converged']:
+                self.stop_p2()
+                self.toast('검증 성능이 안정되어 학습을 저장하고 종료했습니다.', 'ok')
+                return
+            self.p2.close()
+            self.p2 = learner
+            learner.finished_id = None
+            learner.seed = int(np.random.default_rng().integers(1, 2**30))
+            self.cond = condition(learner.seed)
+        self.dirty['ui'] = True
+        self._rtf_t = None
+        self.rebuild()
+
+    def stop_p2(self):
+        self.p2.close()
+        if self._learner is not None and self._learner is not self.p2:
+            self._learner.close()
+        self._learner = None
+        self.p2 = None
+        self._teardown_engine()
+        self.cond, self.view, self.mode_sel, speed = self._normal
+        self.mode = self.prev_mode = self.applied = None
+        self._rtf_t = None
+        self.set_rtf(speed)
+        self.dirty.update(ui=True, values=True, mode=True)
+
     def start_mode(self, mode):
         if self.session is not None and not self.session.done:
             self.finish_test('모드 변경', show=False)
@@ -326,7 +414,8 @@ class Backend:
         self.engine = make_engine(self.cond, seed=seed)
         tb.append(time.perf_counter())
         self._stage(1)
-        self.seq = ShotSequencer(self.engine, self.cond, np.random.default_rng(seed), log=self.log)
+        self.seq = ShotSequencer(self.engine, self.cond, np.random.default_rng(seed), log=self.log,
+                                  prediction_only=self.p2 is not None)
         self.keeper_manual = 0.0
         self._stage(2)
         if self.cond['ros']['enabled'] and self.ros_available:
@@ -442,6 +531,9 @@ class Backend:
     # ------------------------------------------------------------ Godot 메시지
     def handle(self, m):
         t = m.get('type')
+        if self.p2 is not None:
+            if t == 'keeper' or (t == 'set' and not str(m.get('k', '')).startswith('view.')):
+                return
         if t == 'set':
             self.on_set(str(m.get('k', '')), m.get('v'))
         elif t == 'action':
@@ -518,7 +610,15 @@ class Backend:
 
     def on_action(self, name, arg=None):
         self.log(f'동작 {name} {arg if arg is not None else ""}'.rstrip())
-        if name == 'home':
+        if self.p2 is not None:
+            if name == 'home':
+                training = self._learner is not None
+                self.stop_p2()
+                self.toast('완료한 슛까지 학습 저장' if training else '평가 종료', 'ok')
+            return
+        if name in ('train_p2', 'eval_p2'):
+            self.start_p2(name == 'eval_p2')
+        elif name == 'home':
             self.go_home()
         elif name == 'select_mode':
             self.mode_sel = str(arg)
@@ -706,8 +806,20 @@ class Backend:
         sh = st['shot'].get('shot')
         if sh and sh.get('cross'):
             st['cross'] = to_g(sh['cross']).tolist()
-        res = seq.met.result(eng.t)
-        st['counts'] = dict(n=res['n_shots'], blocked=res['blocked'], zone_ok=res['zone_ok'], p1=res['p1_ready'], cmd=res['cmd_shots'])
+        if self.p2 is not None:
+            status = st['p2'] = self.p2.status()
+            status['validating'] = self._learner is not None and self.p2.evaluate
+            status['rewards'] = [r['reward'] for r in self.p2.recent]
+            if sh:
+                # Preserve every command, including repeats, until the next placement.
+                if status['last'] and self.p2.finished_id == sh['id']:
+                    last = status['last']
+                    status.update(current=last['zone'], commands=last['commands'],
+                                  current_outcome=last['outcome'], showing_last=True)
+                sh['zone_cmd'] = status['current']
+        else:
+            res = seq.met.result(eng.t)
+            st['counts'] = dict(n=res['n_shots'], blocked=res['blocked'], zone_ok=res['zone_ok'], p1=res['p1_ready'], cmd=res['cmd_shots'])
         if self.link is not None:
             ls = self.link.status
             st['stack'] = dict(timing=ls['timing'], perception=ls['perception'], track=ls['perception_track'],
@@ -759,7 +871,7 @@ class Backend:
         last_state = 0.0
         try:
             while self.gl.alive:
-                running = self.mode in ('dev', 'test') and self.engine is not None and not self.paused and not self.building
+                running = self.mode in ('dev', 'test', 'p2') and self.engine is not None and not self.paused and not self.building
                 if running:
                     t0 = time.perf_counter()
                     key, fr = self.engine.step_to_next_frame()
@@ -770,11 +882,16 @@ class Backend:
                     else:
                         msgs = self.gl.pace(fr.t_start + self.engine.sensors[key].p.frame_period)
                     self.seq.on_frame(key, fr)
+                    if self.p2 is not None:
+                        previous_shots = self.p2.count
+                        self.p2.frame(self.seq, key, fr)
                     self.seq.tick()
                     if self.view.get('lidar1' if key == 'lidar1' else 'lidar2', True):
                         self.send_pc(key, fr)
                     self.send_state()
                     self._measure_rtf()
+                    if self.p2 is not None and self.p2.count != previous_shots:
+                        self._after_p2_shot()
                     if self.session is not None and not self.session.done and self.session.complete():
                         self.finish_test('완료')
                 else:
@@ -799,6 +916,8 @@ class Backend:
             self._rtf_t = (now, self.engine.t)
 
     def close(self):
+        if self.p2 is not None:
+            self.stop_p2()
         if self.session is not None and not self.session.done:
             self.finish_test('앱 종료', show=False)
         if self.regress is not None:

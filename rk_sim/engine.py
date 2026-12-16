@@ -148,6 +148,10 @@ class Engine:
         """Register scripted actions before acquiring scans, never retroactively."""
         self._world.schedule(t, callback)
 
+    def schedule_observation(self, t, callback):
+        """Deliver on the next physics tick without splitting an integration step."""
+        self.schedule(self._world.grid_end(t), callback)
+
     def command_keeper(self, angle_deg, t_cmd=None):
         t_cmd = self.t if t_cmd is None else float(t_cmd)
         if t_cmd < self.t - 1e-10:

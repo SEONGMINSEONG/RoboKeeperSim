@@ -1,0 +1,90 @@
+"""CPU-only scheduling checks. No GPU starvation or production checkpoints needed."""
+import json
+from types import SimpleNamespace as NS
+
+import pytest
+
+pytest.importorskip('torch')
+from tools import rollouts, train_early, train_monitor
+
+
+def test_capacity_above_eight_and_cpu_bound(monkeypatch):
+    monkeypatch.setattr(rollouts, 'cpu_slots', lambda: 32)
+    monkeypatch.setattr(rollouts.subprocess, 'check_output', lambda *a, **k: '24576')
+    assert rollouts.capacity() == 17
+    assert list(rollouts.candidates(17)) == [1, 2, 3, 4, 6, 8, 12, 16, 17]
+    assert [rollouts.batch_size(n) for n in (1, 2, 8, 12, 17)] == [8, 8, 32, 48, 68]
+    monkeypatch.setattr(rollouts, 'cpu_slots', lambda: 12)
+    assert rollouts.capacity() == 12
+    def missing(*a, **kw):
+        raise FileNotFoundError
+    monkeypatch.setattr(rollouts.subprocess, 'check_output', missing)
+    assert rollouts.capacity() == 1
+
+
+def simulated_run(monkeypatch, root, rates, failures, shots=32, workers=0):
+    events = []
+    learner = NS(count=0, total=11, seed=54, loss=None, close=lambda: None, save=lambda: None)
+    learner.status = lambda: dict(shots=learner.total, updates=2, count=learner.count, n=0,
+                                  accuracy='—', scan_accuracy='—', early=0, late=0, missing=0, changes=0)
+
+    class Pool:
+        def __init__(self, n):
+            self.n = n
+
+        def benchmark(self, t, due):
+            assert t.total == 11 and t.count == 0
+            events.append(('probe', self.n))
+            rate = rates[self.n]
+            if isinstance(rate, Exception):
+                raise rate
+            return rate
+
+        def collect(self, t, n, due):
+            events.append((self.n, n, t.total))
+            if failures:
+                raise failures.pop(0)
+            t.count += n
+            t.total += n
+
+        def close(self):
+            events.append(('closed', self.n))
+
+    monkeypatch.setattr(train_early, 'capacity', lambda: max(rates))
+    monkeypatch.setattr(train_early, 'Collectors', Pool)
+    monkeypatch.setattr(train_early, 'Trainer', lambda _: learner)
+    train_early.run(root, workers=workers, shots=shots)
+    return events, json.loads((root/'progress.json').read_text())
+
+
+def test_fastest_not_largest_and_retry_shrinks_batch(monkeypatch, tmp_path):
+    rates = {k: k for k in rollouts.candidates(17)}
+    rates.update({12: 99, 16: 75, 17: 50})
+    events, stats = simulated_run(monkeypatch, tmp_path, rates, [RuntimeError('CUDA_ERROR_OUT_OF_MEMORY')], shots=48)
+    assert events[-5:] == [(12, 48, 11), ('closed', 12), (6, 24, 11), (6, 24, 35), ('closed', 6)]
+    assert stats['shots'] == 59 and stats['count'] == 48 and stats['reductions'] == 1
+    assert stats['batch_size'] == 24 and stats['workers'] == 6
+    screen = train_monitor.render(tmp_path)
+    assert '최고 12개' in screen and 'PPO 배치 24슛' in screen
+
+
+def test_oom_during_probe_uses_best_completed_size(monkeypatch, tmp_path):
+    rates = {1: 1., 2: 2., 3: 1.9, 4: RuntimeError('cudaErrorMemoryAllocation'), 6: 4.}
+    events, stats = simulated_run(monkeypatch, tmp_path, rates, [], shots=9)
+    assert ('probe', 6) not in events
+    assert stats['workers'] == 2 and stats['reductions'] == 1 and stats['shots'] == 20
+    assert events[-3:] == [(2, 8, 11), (2, 1, 19), ('closed', 2)]
+
+
+def test_manual_skip_and_broken_process(monkeypatch, tmp_path):
+    events, stats = simulated_run(monkeypatch, tmp_path, {4: 1}, [rollouts.BrokenProcessPool()], workers=16)
+    assert events[0] == (4, 16, 11)
+    assert stats['benchmark'] == {} and stats['workers'] == 2
+
+
+def test_oom_at_one_and_other_errors_are_not_masked(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match='out of memory'):
+        simulated_run(monkeypatch, tmp_path, {1: 1., 2: 2.}, [RuntimeError('out of memory')]*2)
+    with pytest.raises(RuntimeError, match='checkpoint'):
+        simulated_run(monkeypatch, tmp_path, {1: 1., 2: 2.}, [RuntimeError('checkpoint mismatch')])
+    assert json.loads((tmp_path/'progress.json').read_text())['state'] == 'error'

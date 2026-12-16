@@ -20,7 +20,7 @@ I = dict(bullseye=0xf140, stopwatch=0xf2f2, gauge=0xf625, sliders=0xf1de, eye=0x
          clipboard=0xf46c, check=0xf058, bolt=0xf0e7, plug=0xf1e6, trash=0xf1f8, plus=0xf067, cube=0xf1b2, wifi=0xf1eb,
          play=0xf04b, stop=0xf04d, rotate=0xf2f9, folder=0xf07c, flag=0xf11e, hand=0xf256, terminal=0xf120, dot=0xf192,
          futbol=0xf1e3, person=0xf183, robot=0xf544, house=0xf015)
-MODE_KO_ALL = dict(MODE_KO)
+MODE_KO_ALL = dict(MODE_KO, p2='연속 지령')
 GROUP_KO = {'shot': '슛', 'keeper': '키퍼', 'sensor': '센서', 'scene': '장면', 'ros': 'ROS', 'test': '시험'}
 KEY_KO = {'auto': '자동 연속', 'n': '슛 횟수', 'seed': '시드', 'rand_seed': '시드 랜덤', 'x0': 'P1 x', 'x0_jitter': 'P1 x 흔들림',
           'y0_jitter': 'P1 y 흔들림', 'hold': 'P1 정지', 'settle': '통과 뒤 대기', 'interval': '슛 간격', 'warmup': '준비',
@@ -219,7 +219,7 @@ def tabs(be, mode=None, start=False):
             _f('view.point_size', '점 크기', 1, 6, '%.0f px', 1),
             _b('view.ball_pts', '공에 맞은 점 강조'),
             _b('view.zones', '12구역 선 · 골문 틀'),
-            _b('view.zone_fill', '구역 채움 (정답 초록 · 명령 보라)'),
+            _b('view.zone_fill', '구역 채움 (정답 초록 · 현재 지령 보라)' if mode == 'p2' else '구역 채움 (정답 초록 · 명령 보라)'),
             _b('view.trail', '공 궤적'),
             _b('view.cross', '통과 예정점'),
             _b('view.body', '키퍼 몸통'),
@@ -246,6 +246,25 @@ def tabs(be, mode=None, start=False):
         _card('토픽 기록', 'terminal', [
             dict(t='note', text='ROS 발행 중이면 정답(/ground_truth/*)·이벤트(/sim/events)·MLP 상태를 세션 폴더의 topics.jsonl 로 남긴다 (시험 모드)')]),
     ]
+    if mode == 'p2' and dev:
+        evaluation = be.p2.evaluate
+        cards = [
+            _card('고정 모델 평가' if evaluation else '실시간 PPO 학습', 'bullseye', [
+                dict(t='info', id='progress'),
+                dict(t='button', label='평가 종료' if evaluation else '저장하고 종료',
+                     icon=I['house'] if evaluation else I['floppy'], action='home')]),
+            _card('첫 이동 스캔과 연속 지령', 'gauge', [
+                dict(t='info', id='accuracy'),
+                dict(t='note', text='공이 처음 움직인 스캔에서 구역을 맞혔는지 봅니다. 이동 전 출력, 지연, 누락은 오답으로 셉니다.')]),
+            _card('비행 중 공 인지 · GT 대조', 'eye', [
+                dict(t='info', id='perception'),
+                dict(t='note', text='대표점은 공 확률이 가장 높은 점입니다. 킥 전 공 점을 고르면 실패로 셉니다.')]),
+            _card('채점 기준', 'flag', [
+                dict(t='note', text='ROI 점군에서 움직임을 감지하면 매 스캔마다 지령을 냅니다. 초록은 정답, 보라는 최신 지령입니다. 가상 모터만 회전하며 차단 여부는 채점하지 않습니다.'),
+                dict(t='note', text='첫 이동부터 정답은 +10, +8, +6, +4, +2, 이후 +1점입니다. 오답은 해당 점수의 절반을 잃습니다.'),
+                dict(t='note', text='이동 전 지령은 −5점입니다. 구역을 크게 바꿀수록 감점이 커지며 전부 맞히면 +5점입니다.')])]
+        return [dict(id='p2', label='연속 지령 평가' if evaluation else '연속 지령 학습', icon=I['bolt'], cards=cards),
+                dict(id='view', label='보기', icon=I['eye'], cards=tab_view)]
     out = [dict(id='shot', label='슛', icon=I['futbol'], cards=tab_shot),
            dict(id='keeper', label='키퍼', icon=I['robot'], cards=tab_keeper),
            dict(id='sensor', label='센서', icon=I['wifi'], cards=tab_sensor),
@@ -292,7 +311,7 @@ def values(be):
             out[f'{g}.{k}'] = v
     for k, dflt in VIEW_LISTS.items():
         out[f'view.{k}'] = list(be.view.get(k, dflt))
-    out['quick'] = [q[0] for q in QUICK]
+    out['quick'] = [] if getattr(be, 'p2', None) is not None else [q[0] for q in QUICK]
     for k, v in be.view.items():
         out[f'view.{k}'] = v
     out['view.ui_zoom_auto'] = be.view.get('ui_zoom', 0.0) <= 0
@@ -448,6 +467,27 @@ def mode_state(be):
 
 
 def info(be):
+    if getattr(be, 'p2', None) is not None:
+        p = be.p2.status()
+        progress = [f"학습 누적 {p['shots']}슛 · 업데이트 {p['updates']}회",
+                    f"이번 실행 {p['count']}슛 · " + ('8슛마다 자동 저장' if p['training'] else '모델 고정')]
+        if getattr(be, '_learner', None) is not None:
+            from tools.train_monitor import INTERVAL, VALIDATION_SHOTS
+            if be.p2.evaluate:
+                progress.append(f"자동 검증 {p['count']}/{VALIDATION_SHOTS}슛 · 종료 후 학습 재개")
+            else:
+                progress.append(f"다음 검증까지 {INTERVAL - p['shots'] % INTERVAL}슛 · 성능 정체 시 자동 종료")
+        d = be.p2.diagnostics()
+        return dict(progress=progress, accuracy=[
+            f"최근 {p['n']}슛 · 첫 이동 스캔 정답률 {p['accuracy']}",
+            f"스캔 정답률 {p['scan_accuracy']} · 슛당 변경 {p['changes']:.1f}회",
+            f"이동 후 스캔 지령 출력률 {p['emit_rate']}",
+            f"이동 전 {p['early']}슛 · 지연 {p['late']}슛 · 누락 {p['missing']}슛"],
+            perception=[
+            f"킥 후 공 점 검출 {d['detected']}/{d['scans']}스캔 · ROI 누락 {d['roi_misses']}",
+            f"대표점 일치 {d['top']}/{d['scans']} · 공 점 검출 {d['tp']}/{d['raw']}",
+            f"공 이외의 점을 공으로 판정 {d['fp']}점",
+            f"p95 전처리 {d['roi_ms']:.2f} ms · 추론 포함 {d['predict_ms']:.2f} ms"])
     out = {}
     eng = be.engine
     if eng is not None:

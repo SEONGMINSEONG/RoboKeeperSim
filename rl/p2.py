@@ -1,0 +1,413 @@
+"""Causal point policy. Emit every LiDAR scan once motion is detected."""
+from collections import deque
+import copy
+import fcntl
+import json
+import os
+from pathlib import Path
+import time
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+from torch.distributions import Categorical
+
+from .common import ROOT, training_condition
+from .p2_input import CHANNELS, THRESHOLD, geometry_id, observe
+
+BATCH = 8
+VERSION = 4
+
+
+def condition(seed):
+    c = training_condition()
+    c['shot'].update(auto=True, seed=seed, warmup=.2, hold=.25, runup=.55, interval=.3)
+    return c
+
+
+def choose(logits, started=False):
+    """The old stop head is calibrated for onset. Silence is impossible after onset."""
+    if started or logits[1:].logsumexp(0) >= logits[0]:
+        return int(logits[1:].argmax()) + 1
+    return 0
+
+
+def _step(net, points, hidden, started):
+    # A frozen snapshot keeps the onset calibration stable as PPO tunes the zone GRU.
+    prev, detector_prev = hidden if hidden is not None else (None, None)
+    logits, _, ball_logits, state = net.step(points, prev)
+    if not started and hasattr(net, 'onset'):
+        gate, _, _, detector_prev = net.onset.step(points, detector_prev)
+    else:
+        gate = logits
+    active = started or bool(choose(gate))
+    return active, logits[1:], ball_logits, (state, None if active else detector_prev)
+
+
+@torch.no_grad()
+def predict_command(net, points, hidden, started):
+    active, zones, _, state = _step(net, points, hidden, started)
+    return (int(zones.argmax()) + 1 if active else 0), state
+
+
+def change_cost(previous, zone, truth):
+    jump = abs(zone - previous)
+    cost = .1 * jump**2 + .2 * jump
+    return cost * (.2 if abs(zone-truth) < abs(previous-truth) else 1.)
+
+
+def weight(index):
+    return (10., 8., 6., 4., 2.)[index] if 0 <= index < 5 else 1.
+
+
+def score_commands(actions, first, truth):
+    """GT defines the evaluation window after all commands have been issued."""
+    issued = next((i for i, z in enumerate(actions) if z), None)
+    if issued is None:
+        outcome = 'missing'
+    elif first is None or issued < first:
+        outcome = 'early'
+    elif issued > first:
+        outcome = 'late'
+    else:
+        outcome = 'correct' if actions[first] == truth else 'wrong'
+    moving = [] if first is None else actions[first:]
+    rewards = [0.] * len(actions)
+    if outcome == 'early':
+        rewards[issued] -= 5.
+    if first is not None:
+        for i, z in enumerate(moving):
+            rewards[first+i] += weight(i) * (1. if z == truth else -.5)
+    changes, penalty, previous = 0, 0., None
+    for i, z in enumerate(actions):
+        if not z:
+            continue
+        if previous and previous != z:
+            changes += 1
+            cost = change_cost(previous, z, truth)
+            penalty += cost
+            rewards[i] -= cost
+        previous = z
+    if outcome == 'correct' and all(z == truth for z in moving):
+        rewards[-1] += 5.
+    if issued is None and rewards:
+        rewards[-1] += -5. - sum(rewards)
+    return dict(zone=previous, first_zone=actions[issued] if issued is not None else None,
+                outcome=outcome, first_correct=outcome == 'correct', changes=changes,
+                scan_correct=moving.count(truth), scan_count=len(moving), emitted=sum(map(bool, moving)),
+                change_penalty=round(penalty, 4), rewards=rewards,
+                reward=round(sum(rewards), 4) if issued is not None else -5.)
+
+
+class Policy(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.encoder = nn.Sequential(nn.Linear(CHANNELS, 32), nn.SiLU(), nn.Linear(32, 32), nn.SiLU())
+        self.ball = nn.Linear(32, 1)
+        self.embed = nn.Sequential(nn.Linear(32, 32), nn.SiLU())
+        self.memory = nn.GRU(64, 64, batch_first=True)
+        self.zone = nn.Linear(64, 12)
+        self.commit = nn.Linear(64, 1)
+        self.critic = nn.Linear(64, 1)
+
+    def pool(self, points, index, count):
+        # Both reductions operate on learned embeddings. No point selection,
+        # ball coordinates or tracks are passed to the sequence model.
+        h = self.encoder(points)
+        ball_logits = self.ball(h).flatten()
+        x = self.embed(h)
+        mask = (points[:, 5] != 0).to(x.dtype)
+        w = torch.stack((mask, mask * ball_logits.sigmoid().square()), 1)
+        total = x.new_zeros(count, 2).index_add_(0, index, w)
+        sums = x.new_zeros(count, 2, 32).index_add_(0, index, w[:, :, None] * x[:, None])
+        return (sums / total[:, :, None].clamp_min(1.e-4)).flatten(1), ball_logits
+
+    def forward(self, features, hidden=None):
+        h, hidden = self.memory(features, hidden)
+        gate = self.commit(h)
+        zones = self.zone(h).log_softmax(-1)
+        logits = torch.cat((F.logsigmoid(-gate), F.logsigmoid(gate) + zones), -1)
+        return logits, self.critic(h).squeeze(-1), hidden
+
+    def step(self, points, hidden=None):
+        index = points.new_zeros(len(points), dtype=torch.long)
+        features, ball_logits = self.pool(points, index, 1)
+        logits, value, hidden = self(features[None], hidden)
+        return logits[0, 0], value[0, 0], ball_logits, hidden
+
+    def sequences(self, episodes):
+        """Pack variable-size clouds without subsampling or truncating scans."""
+        clouds = [p for episode in episodes for p in episode]
+        counts = torch.tensor([len(p) for p in clouds])
+        index = torch.arange(len(clouds)).repeat_interleave(counts)
+        features, ball_logits = self.pool(torch.cat(clouds), index, len(clouds))
+        lengths = list(map(len, episodes))
+        padded = nn.utils.rnn.pad_sequence(features.split(lengths), batch_first=True)
+        logits, values, _ = self(padded)
+        active = torch.arange(padded.size(1))[None] < torch.tensor(lengths)[:, None]
+        return logits[active], values[active], ball_logits
+
+
+def optimize(net, optimizer, episodes):
+    """Per-scan PPO on 12 zones, with returns to go within each individual shot."""
+    clouds = [[r['points'] for r in rows] for rows in episodes]
+    records = [r for rows in episodes for r in rows]
+    actions = torch.tensor([r['action'] for r in records])
+    active = actions > 0
+    old_logp = torch.stack([r['logp'] for r in records])[active]
+    returns = torch.tensor([r['return'] for r in records], dtype=torch.float32)[active]
+    target = torch.tensor([r['target'] for r in records])
+    weights = torch.tensor([r['weight'] for r in records])
+    labels = torch.cat([r['labels'] for r in records])
+    for epoch in range(3):
+        logits, value, ball_logits = net.sequences(clouds)
+        # A supervised point loss and early-weighted zone targets complement PPO.
+        loss = .2 * F.binary_cross_entropy_with_logits(ball_logits, labels)
+        valid = target >= 0
+        if valid.any():
+            ce = F.cross_entropy(logits[valid, 1:], target[valid], reduction='none')
+            loss = loss + .5 * (ce * weights[valid]).sum() / weights[valid].sum()
+        if active.any():
+            v = value[active]
+            if epoch == 0:
+                adv = returns - v.detach()
+            dist = Categorical(logits=logits[active, 1:])
+            ratio = (dist.log_prob(actions[active]-1) - old_logp).exp()
+            surrogate = torch.minimum(ratio * adv, ratio.clamp(.8, 1.2) * adv)
+            loss = loss - surrogate.mean() + .5 * (returns-v).square().mean() - .005 * dist.entropy().mean()
+        if not torch.isfinite(loss):
+            raise FloatingPointError('학습 손실이 유한하지 않습니다')
+        optimizer.zero_grad()
+        loss.backward()
+        nn.utils.clip_grad_norm_(net.parameters(), 1., error_if_nonfinite=True)
+        optimizer.step()
+    return round(loss.item(), 5)
+
+
+def perception_stats(frame, idx, confidence, launch):
+    """Score after inference. Keep raw misses, ROI misses and classifier errors distinct."""
+    valid_ball = (frame.entity.ravel() == 6) & frame.hit.ravel()
+    raw = valid_ball & (frame.timestamp.ravel() > launch)
+    moving = raw[idx]
+    detected = confidence[:len(idx)].numpy() >= THRESHOLD
+    peak = int(confidence.argmax())
+    top = bool(len(idx) and detected[peak] and valid_ball[idx[peak]])
+    return dict(raw=int(raw.sum()), kept=int(moving.sum()), tp=int((moving & detected).sum()),
+                detected=bool((moving & detected).any()),
+                fp=int((~valid_ball[idx] & detected).sum()), top=top,
+                moving_top=bool(top and moving[peak]), points=len(idx))
+
+
+class Trainer:
+    def __init__(self, directory, evaluate=False, *, net=None, write_log=True, collect_only=False):
+        torch.set_num_threads(1)
+        self.root = Path(directory)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.evaluate = evaluate
+        self.collect_only = collect_only
+        self.rollouts = []
+        self.write_log = write_log and not collect_only
+        self.path = self.root / 'latest.pt'
+        self.lock = None
+        if not evaluate and not collect_only:
+            self.lock = (self.root / 'training.lock').open('a')
+            try:
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self.lock.close()
+                raise RuntimeError('다른 창에서 연속 지령 학습 중입니다') from None
+        try:
+            self._initialize(net)
+        except Exception:
+            if self.lock:
+                self.lock.close()
+            raise
+
+    def _initialize(self, net):
+        self.net = net if net is not None else Policy()
+        self.opt = torch.optim.AdamW(self.net.parameters(), lr=.00015)
+        self.total = self.updates = self.count = 0
+        self.loss = None
+        self.recent = deque(maxlen=100)
+        self.batch = []
+        self.finished_id = None
+        self.latency = deque(maxlen=500)
+        self.last_update_ms = None
+        self.reset()
+        self.initial_path = self.root / 'warm.pt'
+        if not self.initial_path.exists():
+            self.initial_path = Path(ROOT) / 'config/continuous_warm.pt'
+        self.source_shots = 0
+        path = self.path
+        if not path.exists() and net is None:
+            path = self.initial_path
+            if not path.exists():
+                raise FileNotFoundError('연속 지령 초기 모델이 없습니다. tools/warm_continuous.py를 실행하세요')
+        if path.exists():
+            state = torch.load(path, map_location='cpu', weights_only=True)
+            if state.get('version') != VERSION or state['geometry'] != geometry_id():
+                raise ValueError('연속 지령 모델과 센서 또는 모델 구조가 다릅니다')
+            self.source_shots = state.get('source_shots', 0)
+            if path == self.path:
+                self.net.onset = copy.deepcopy(self.net).requires_grad_(False)
+            self.net.load_state_dict(state['model'])
+            if path == self.path:
+                self.opt.load_state_dict(state['optimizer'])
+                self.total, self.updates = state['shots'], state['updates']
+                self.loss = state['loss']
+        if not hasattr(self.net, 'onset'):
+            self.net.onset = copy.deepcopy(self.net).requires_grad_(False)
+        self.net.commit.requires_grad_(False)
+        self.net.train(not self.evaluate)
+        self.seed = 2147483646 if self.evaluate else int(np.random.default_rng().integers(1, 2**30))
+
+    def reset(self):
+        self.episode, self.scans = [], []
+        self.hidden = self.first = None
+        self.commands, self.actions, self.times = [], [], []
+
+    def frame(self, seq, key, frame):
+        if seq.phase not in ('hold', 'runup', 'flight'):
+            return
+        rec = seq.rec if seq.phase == 'flight' else None
+        if rec is not None and rec.id == self.finished_id:
+            return
+        t = max(float(frame.t_emit), seq.e.t)
+        if rec is not None and seq.e.t >= rec.t_cross:
+            self.finish(rec)
+            return
+        if t <= seq.e.t:
+            self._deliver(seq, key, frame, t)
+        else:
+            # Do not wait for another LiDAR sweep or substep the ball physics.
+            episode = self.episode
+            def deliver():
+                if episode is self.episode:
+                    self._deliver(seq, key, frame, t)
+            seq.e.schedule_observation(t, deliver)
+
+    def _deliver(self, seq, sensor, fr, t):
+        rec = seq.rec if seq.phase == 'flight' else None
+        if rec is not None and (rec.id == self.finished_id or t >= rec.t_cross):
+            return
+        start = time.perf_counter()
+        points, idx = observe(fr, seq.e.sensors[sensor].T_bs, sensor)
+        prepared = time.perf_counter()
+        with torch.no_grad():
+            active, zones, ball_logits, self.hidden = _step(self.net, points, self.hidden, bool(self.commands))
+            action, logp = 0, zones.new_zeros(())
+            if active:
+                action = int(zones.argmax()) + 1 if self.evaluate else int(Categorical(logits=zones).sample()) + 1
+                logp = zones.log_softmax(0)[action-1].clone()
+                self.commands.append(action)
+                seq.on_prediction(t, action)
+            confidence = ball_logits.sigmoid() * (points[:, 5] != 0)
+        self.latency.append(((prepared-start)*1000, (time.perf_counter()-start)*1000))
+        # Supervision only. Never use the simulator phase or GT to open the motion gate.
+        if rec is not None and t >= rec.t_launch:
+            scan = perception_stats(fr, idx, confidence, rec.t_launch)
+            scan.update(sensor=sensor, ms=round((t-rec.t_launch)*1000), zone=action or None,
+                        dispatch_ms=round((seq.e.t-t)*1000, 3))
+            if hasattr(seq.e, 'keeper'):
+                scan.update(keeper_deg=round(float(seq.e.keeper.angle), 3),
+                            motor_target_deg=round(float(seq.e.keeper.target), 3))
+            self.scans.append(scan)
+            if self.first is None and t > rec.t_launch and scan['kept']:
+                self.first = len(self.actions)
+        if not self.evaluate:
+            labels = torch.zeros(len(points))
+            labels[:len(idx)] = torch.from_numpy(fr.entity.ravel()[idx] == 6)
+            self.episode.append(dict(points=points, action=action, logp=logp, labels=labels,
+                                     target=int(rec.gt_zone)-1 if self.first is not None else -1,
+                                     weight=weight(len(self.actions)-self.first) if self.first is not None else 0.))
+        self.actions.append(action)
+        self.times.append(t)
+
+    def finish(self, rec):
+        self.count += 1
+        self.finished_id = rec.id
+        row = score_commands(self.actions, self.first, int(rec.gt_zone))
+        times = [round((t-rec.t_launch)*1000, 3) for t in self.times]
+        command_times = [t for t, z in zip(times, self.actions) if z]
+        row.update(shot=self.count, seed=int(self.seed), truth=int(rec.gt_zone),
+                   ms=command_times[0] if command_times else None, command_ms=command_times,
+                   onset_ms=times[self.first] if self.first is not None else None,
+                   commands=self.commands, scans=self.scans)
+        if self.evaluate:
+            self.last_sequence = (self.actions, self.times, self.first)
+            self._record(row)
+        else:
+            future = 0.
+            for r, reward in zip(reversed(self.episode), reversed(row['rewards'])):
+                future = reward / 10. + .97 * future
+                r['return'] = future
+            if self.collect_only:
+                self.rollouts.append((row, self.episode))
+            else:
+                self.accept(row, self.episode)
+        self.reset()
+
+    def accept(self, row, episode, *, auto_save=True):
+        """Only the single learner writes training records and updates weights."""
+        if self.collect_only or self.evaluate:
+            raise RuntimeError('Only the learner may update the policy')
+        self.total += 1
+        row.update(total=self.total, shot=self.count)
+        if episode:
+            self.batch.append(episode)
+        if auto_save and self.total % BATCH == 0:
+            self.save()
+        self._record(row)
+
+    def _record(self, row):
+        self.recent.append(row)
+        if self.write_log:
+            name = 'evaluation' if self.evaluate else 'training'
+            with (self.root / (name + '.jsonl')).open('a') as f:
+                f.write(json.dumps(dict(row, updates=self.updates, loss=self.loss)) + '\n')
+
+    def save(self):
+        if self.evaluate or self.collect_only or not self.batch:
+            return
+        start = time.perf_counter()
+        self.loss = optimize(self.net, self.opt, self.batch)
+        self.updates += 1
+        tmp = self.path.with_suffix('.tmp')
+        torch.save(dict(version=VERSION, geometry=geometry_id(), model=self.net.state_dict(),
+                        source_shots=self.source_shots,
+                        optimizer=self.opt.state_dict(), shots=self.total, updates=self.updates, loss=self.loss), tmp)
+        os.replace(tmp, self.path)
+        self.batch.clear()
+        self.last_update_ms = round(1000*(time.perf_counter()-start), 2)
+
+    def close(self):
+        try:
+            self.save()
+        finally:
+            if self.lock:
+                self.lock.close()
+
+    def diagnostics(self):
+        received = [s for r in self.recent for s in r['scans']]
+        scans = [s for s in received if s['raw']]
+        latency = np.percentile(self.latency, 95, axis=0) if self.latency else (0., 0.)
+        return dict(scans=len(scans), received=len(received), detected=sum(s['detected'] for s in scans),
+                    top=sum(s['moving_top'] for s in scans), raw=sum(s['raw'] for s in scans),
+                    tp=sum(s['tp'] for s in scans), fp=sum(s['fp'] for s in received),
+                    roi_misses=sum(not s['kept'] for s in scans), roi_ms=latency[0], predict_ms=latency[1])
+
+    def status(self):
+        n = len(self.recent)
+        def ratio(key, denominator):
+            return f'{sum(r[key] for r in self.recent)/denominator:.1%}' if denominator else '—'
+        def count(outcome):
+            return sum(r['outcome'] == outcome for r in self.recent)
+        scans = sum(r['scan_count'] for r in self.recent)
+        last = ({k: v for k, v in self.recent[-1].items() if k not in ('scans', 'rewards')} if n else None)
+        return dict(training=not self.evaluate, shots=self.total, updates=self.updates, count=self.count,
+                    mean_reward=sum(r['reward'] for r in self.recent)/n if n else None,
+                    n=n, accuracy=ratio('first_correct', n), scan_accuracy=ratio('scan_correct', scans),
+                    emit_rate=ratio('emitted', scans), changes=sum(r['changes'] for r in self.recent)/max(1, n),
+                    early=count('early'), missing=count('missing'), late=count('late'), last=last,
+                    current=self.commands[-1] if self.commands else None, commands=list(self.commands))
