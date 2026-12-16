@@ -3,11 +3,12 @@
 좌표계 = base_link: x 전방(필드 쪽), y 좌, z 위. 기본 바닥은 z=0이고 라이다의 명목 광학 발사 원점은 z=0.05 m.
 이는 사용자 지정 물리 배치이며, 과거 bag의 바닥·중력 좌표 등록을 측량한 값은 아니다.
 실내 치수는 실기 bag 점유 격자에서 대략 읽은 값(천장 ≈ +3.3, 측벽 y ≈ ±4.5, 전방 벽 x ≈ 12.3).
-골대 2.90 x 1.95 m, 몸통 0.55(폭) x 0.20(두께) x 2.30(길이), 회전축 높이 0.26 m (실기 문서값).
+골대 2.90 x 1.95 m, 몸통 0.56(폭) x 0.035(두께) x 2.290046(길이), 회전축 높이 0.26 m (실기 문서값).
 """
 import numpy as np
 
 from . import rgl
+from .keeper_shape import KeeperShape
 
 # 개체 ID (정답 라벨)
 FLOOR, CEILING, WALL, GOAL, BODY, BALL, PROP, KICKER = 1, 2, 3, 4, 5, 6, 7, 8
@@ -16,7 +17,7 @@ LABEL_NAMES = {FLOOR: 'floor', CEILING: 'ceiling', WALL: 'wall', GOAL: 'goal', B
 DEFAULT_PARAMS = dict(
     floor_z=0.0, ceiling_z=3.3, wall_y=4.5, wall_front_x=12.3, wall_back_x=-2.5,
     goal_width=2.90, goal_height=1.95, goal_x=-0.10, post_radius=0.04, goal_depth=1.8,
-    body_width=0.55, body_depth=0.20, body_length=2.30, pivot_height=0.26, body_x=-0.30,
+    body_width=0.56, body_depth=0.035, body_length=2.290046, pivot_height=0.26, body_x=0.0825,
     # Keep this numeric: offline room readers load this dictionary without GPU imports.
     ball_radius=0.10981691073340778,  # Approximate measured circumference .69m / (2*pi).
     # 실기 bag 근거리 구조물(정체 미확인, 형상만 복제): 전방 수평 단과 좌우 레일. 링 0 이 단에 막혀 공을 못 보는 현상 재현
@@ -159,10 +160,9 @@ class Scene:
             posts = merge(posts, frame)
         self._add('goal', GOAL, posts)
         # 키퍼 몸통: 회전축(x축 방향)이 원점, 몸통은 축 위로 (length - pivot) 아래로 pivot 만큼
-        bw, bd, bl, ph = p['body_width'], p['body_depth'], p['body_length'], p['pivot_height']
-        body = box_mesh((bd, bw, bl), (0, 0, bl / 2 - ph))
-        self._add('body', BODY, body)
-        self.pivot = np.array([p['body_x'], 0.0, fz + ph])
+        self.keeper_shape = KeeperShape(p)
+        self._add('body', BODY, self.keeper_shape.mesh(mounted=True))
+        self.pivot = np.array([p['body_x'], 0.0, fz + p['pivot_height']])
         self.set_keeper_angle(0.0)
         # 근거리 구조물
         pf = p.get('platform')

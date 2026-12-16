@@ -32,10 +32,11 @@ def runner(monkeypatch):
     return module
 
 
-def sequencer(runner, e):
+def sequencer(runner, e, prediction_only=False):
     cond = runner.merge_cond(runner.DEFAULT_COND, dict(shot=dict(kicker=False),
                             keeper=dict(source='ideal', ideal_delay=.0374)))
-    seq = runner.ShotSequencer(e, cond, np.random.default_rng(1), log=lambda *args: None)
+    seq = runner.ShotSequencer(e, cond, np.random.default_rng(1), log=lambda *args: None,
+                               prediction_only=prediction_only)
     plan = dict(pos=[8., 0., .29], vel=[-20., 0., 1.], t_cross=.4,
                 cross=[0., -.5, .8], y=-.5, h=1.01, speed=20., spin=0.,
                 label='test', aim=[0., -.5, .8])
@@ -164,6 +165,54 @@ def test_default_static_scenario_starts_on_floor(scenario_runner):
 def test_scenario_rejects_invalid_positions(scenario_runner, position):
     with pytest.raises(ValueError, match='finite coordinates'):
         scenario_runner.setup_engine(dict(ball=dict(pos=position)), None)
+
+
+def test_prediction_only_ignores_manual_commands_collision_and_block_score(runner):
+    e = engine()
+    seq = sequencer(runner, e, prediction_only=True)
+    seq.manual(60)
+    e.scene_update(.41)
+    assert e.ball.collider is None and not seq.rec.cmds
+    assert e.keeper.last_target_t is None and seq.rec.keeper_at_cross is None
+    seq._finish_shot()
+    assert seq.rec.done and seq.n_done == 1 and not seq.met.shots
+    assert seq.rec.blocked is None and seq.rec.clearance is None
+
+
+def test_prediction_stream_drives_sim_motor_and_returns_without_extra_policy_commands(runner):
+    e = engine()
+    seq = sequencer(runner, e, prediction_only=True)
+    events = []
+    seq.events = lambda kind, data: events.append((kind, data))
+    for i, z in enumerate([4, 4, 5]):
+        seq.on_prediction(seq.rec.t_launch + .05*i, z)
+    assert [v[2] for v in seq.rec.cmds] == [4, 4, 5]
+    assert [v['zone'] for k, v in events if k == 'zone_command'] == [4, 4, 5]
+    assert e.keeper.last_target_t == pytest.approx(.1)
+    e.scene_update(.2)
+    assert e.keeper.target == runner.ZONE_ANGLE[5]
+    assert 0 < e.scene.keeper_angle < 37.5
+    assert e.ball.collider is None
+    assert e.ground_truth(.015)['keeper_angle_deg'] == 0.
+    e.scene_update(.405)
+    seq.tick()
+    assert e.keeper.last_target_t == pytest.approx(.405)
+    e.scene_update(.5)
+    seq.tick()
+    assert e.keeper.target == 0. and e.keeper.last_target_t == pytest.approx(.405)
+    assert len(seq.rec.cmds) == 3 and seq.rec.blocked is None
+    e.scene_update(1.2)
+    assert abs(e.keeper.angle) < 1.
+
+
+def test_policy_command_on_rounded_publication_tick_never_rewinds(runner):
+    e = engine()
+    seq = sequencer(runner, e, prediction_only=True)
+    e.schedule_observation(.0503, lambda: seq.on_prediction(.0503, 12))
+    e.scene_update(.15)
+    assert .0503 <= e.keeper.last_target_t <= .0513
+    assert e.keeper.angle < 0 and e.keeper.state == 'DEFEND'
+    assert seq.rec.cmds[0][0] == pytest.approx(.0503)
 
 
 @pytest.mark.parametrize("empirical,radius,expected", [

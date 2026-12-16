@@ -35,8 +35,10 @@ DEFAULT_COND = dict(
     sensor=dict(empirical_ball=False, beam_div=0.2, n_sub=7, range_noise=0.01, chunk=15, timing=True,
                 timing_profile='historical_20261110', dropout_deg=80.0,
                 lidar1=True, lidar2=True),
-    scene=dict(floor_z=DEFAULT_PARAMS['floor_z'], goal_x=-0.10, goal_width=2.90, goal_height=1.95, goal_depth=1.8, body_width=0.55,
-               body_length=2.30, pivot_height=0.26, ball_radius=RADIUS_M, platform=False, rails=False,
+    scene=dict(floor_z=DEFAULT_PARAMS['floor_z'], goal_x=-0.10, goal_width=2.90, goal_height=1.95, goal_depth=1.8,
+               body_width=DEFAULT_PARAMS['body_width'], body_length=DEFAULT_PARAMS['body_length'],
+               body_front_x=DEFAULT_PARAMS['body_x'] + DEFAULT_PARAMS['body_depth']/2,
+               body_depth=DEFAULT_PARAMS['body_depth'], pivot_height=DEFAULT_PARAMS['pivot_height'], ball_radius=RADIUS_M, platform=False, rails=False,
                wall_y=4.5, ceiling_z=3.3, wall_front_x=12.3),
     ros=dict(enabled=True, stack=False, publish_mode='active', difop=True, wait_ready=True, ready_timeout=8.0),
 )
@@ -65,6 +67,8 @@ def scene_params(c):
     # indoor radius when the sensor mode is switched back off.
     if c.get('sensor', {}).get('empirical_ball') and p['ball_radius'] == RADIUS_M:
         p['ball_radius'] = ballmod.DEFAULT_BALL_RADIUS
+    p['body_depth'] = float(s.get('body_depth', p['body_depth']))
+    p['body_x'] = float(s.get('body_front_x', .10)) - p['body_depth']/2
     p['platform'] = dict(x=(1.6, 2.3), y=(-1.5, 1.5), z_top=0.094, thickness=0.03, ignored_by_sensor=2) if s['platform'] else None
     p['rails'] = dict(x=(0.0, 1.8), y_abs=1.5, width=0.06, z=(0.08, 0.17)) if s['rails'] else None
     return p
@@ -99,7 +103,9 @@ class ShotSequencer:
 
     PHASES = {'idle': '대기', 'hold': 'P1 정지', 'runup': '도움닫기', 'flight': '비행', 'settle': '정리', 'wait': '다음 슛 대기'}
 
-    def __init__(self, engine, cond, rng, log=print, metrics=None, events=None):
+    def __init__(self, engine, cond, rng, log=print, metrics=None, events=None, prediction_only=False):
+        self.prediction_only = prediction_only
+        self._home_sent = False
         self.e, self.c, self.rng, self.log = engine, cond, rng, log
         self.geo = Geometry(engine.scene.p)
         self.met = metrics or Metrics()
@@ -127,6 +133,8 @@ class ShotSequencer:
     # ---- 엔진 훅: chunk 시각마다 → 통과 순간 키퍼각 정확히 포착
     def _scene_update(self, t_abs):
         self._orig_update(t_abs)
+        if self.prediction_only:
+            return
         r = self.rec
         if r is not None and not r.done and r.keeper_at_cross is None and t_abs >= r.t_cross:
             r.keeper_at_cross = float(self.e.ground_truth(r.t_cross)['keeper_angle_deg'])
@@ -137,12 +145,30 @@ class ShotSequencer:
                 self.events('cross', dict(shot_id=r.id, keeper_deg=r.keeper_at_cross, blocked=bool(r.blocked), clearance=r.clearance))
 
     def effective_source(self):
+        if self.prediction_only:
+            return 'none'
         if self.source == 'auto':
             return 'ros' if self.ros_ok else 'ideal'
         return self.source
 
     # ---- 명령
+    def on_prediction(self, t, zone):
+        """Drive only the simulated motor. Scoring remains independent of contact."""
+        if not self.prediction_only:
+            raise RuntimeError('Zone stream requires prediction-only mode')
+        angle = ZONE_ANGLE[zone]
+        # Publication is delivered on a physics grid boundary (up to one tick
+        # after t). Never rewind the pose of an already acquired LiDAR sweep.
+        self.e.command_keeper(angle, t_cmd=max(self.e.t, t))
+        self.last_cmd = (t, angle, 'policy')
+        if self.rec is not None and not self.rec.done:
+            self.rec.on_cmd(t, angle, zone, 'policy')
+        if self.events:
+            self.events('zone_command', dict(t=float(t), zone=int(zone), angle=float(angle)))
+
     def on_cmd(self, t, deg, src):
+        if self.prediction_only:
+            return
         zone = self.geo.zone_of(deg)
         self.last_cmd = (t, deg, src)
         if src == 'manual' or self.effective_source() == src or (src == 'ros' and self.effective_source() == 'ros'):
@@ -202,6 +228,8 @@ class ShotSequencer:
         if plan is None:
             self.log('슛 해 실패 (표적에 닿는 초기 속도 없음)')
             return False
+        if self.prediction_only:
+            self.rec = None
         self.pending = plan
         self.placed = np.array(plan['pos'])
         if self.e.keeper.state == 'FAULT':
@@ -275,6 +303,9 @@ class ShotSequencer:
         # would retroactively insert a moving ball into an earlier observation.
         t0 = self.e.t
         self.e.launch_ball(self.placed, plan['vel'], plan.get('spin_vec', (0, 0, plan['spin'])), t0=t0, knuckle=plan.get('knuckle'))
+        if self.prediction_only:
+            self.e.ball.collider = None
+            self._home_sent = False
         self.rec = ShotRecord(self.n_done, plan, t0, self.geo)
         self.rec.p1_ready = self.ready_seen
         self.rec.record_points = self.record_points
@@ -330,6 +361,12 @@ class ShotSequencer:
     def tick(self):
         t = self.e.t
         b = self.e.ball
+        if (self.prediction_only and self.phase == 'flight' and not self._home_sent
+                and t >= self.rec.t_cross):
+            # Training shots follow one another faster than the normal 2 s
+            # timeout. Return through the same motor, outside the policy stream.
+            self.e.command_keeper(0.)
+            self._home_sent = True
         if b is not None and self.phase == 'flight' and self.rec is not None and not self.rec.done and b.hits and not self.rec.contact:
             self.rec.contact = True
             self.rec.t_contact = float(b.t_hit) - self.rec.t_launch
@@ -362,11 +399,12 @@ class ShotSequencer:
     def _finish_shot(self):
         r = self.rec
         if r is not None and not r.done:
-            if r.keeper_at_cross is None:          # 통과 전에 사라짐(골망 밖 등)
+            if not self.prediction_only and r.keeper_at_cross is None:          # 통과 전에 사라짐(골망 밖 등)
                 r.keeper_at_cross = float(self.e.scene.keeper_angle)
                 r.blocked, r.clearance = self.geo.blocked(r.plan['cross'][1], r.plan['cross'][2], r.keeper_at_cross)
             r.done = True
-            self.met.add(r)
+            if not self.prediction_only:
+                self.met.add(r)
             self.n_done += 1
             if self.events:
                 self.events('shot_end', dict(shot_id=r.id, row=r.row()))

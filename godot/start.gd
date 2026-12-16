@@ -71,6 +71,12 @@ func _init() -> void:
 	sub.size_flags_vertical = Control.SIZE_SHRINK_END
 	sub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	h.add_child(sub)
+	var train := K.primary(K.btn("연속 지령 학습", "공의 움직임을 감지하면 매 스캔의 지령에 따라 가상 키퍼가 회전합니다. 학습은 자동 저장됩니다."))
+	train.pressed.connect(func(): action.emit("train_p2", null))
+	h.add_child(train)
+	var evaluate := K.btn("연속 지령 평가", "고정된 슛 순서로 첫 이동 스캔 정답률, 스캔별 정확도와 지령 변경 횟수를 측정합니다.")
+	evaluate.pressed.connect(func(): action.emit("eval_p2", null))
+	h.add_child(evaluate)
 	back_btn = K.btn("")
 	back_btn.pressed.connect(func(): action.emit("back", null))
 	h.add_child(back_btn)
