@@ -8,6 +8,7 @@ import math
 import time
 
 from .keeper import ACCEPT_DEG
+from .keeper_shape import KeeperShape
 
 # 합격 기준: 키 → (한국어 라벨, 기본값, 정수 여부, ROS 전용 여부)
 CRITERIA = {
@@ -44,6 +45,7 @@ class Geometry:
         self.below = float(p['pivot_height'])
         self.above = float(p['body_length']) - float(p['pivot_height'])
         self.ball_r = float(p['ball_radius'])
+        self.keeper_shape = KeeperShape(p)
         self.goal_x = float(p.get('goal_line_x', 0.0))
 
     def screen_angle(self, y, z):
@@ -59,9 +61,7 @@ class Geometry:
         dy, dz = y, z - self.pivot_z
         s = dy * math.sin(th) + dz * math.cos(th)
         w = dy * math.cos(th) - dz * math.sin(th)
-        ds = max(-self.below - s, s - self.above, 0.0)
-        dw = max(abs(w) - self.half_w, 0.0)
-        clr = math.hypot(ds, dw) - self.ball_r
+        clr = self.keeper_shape.distance(w, s) - self.ball_r
         return clr <= 0.0, clr
 
 

@@ -36,7 +36,7 @@ KEY_KO = {'auto': '자동 연속', 'n': '슛 횟수', 'seed': '시드', 'rand_se
           'timing_profile': '타이밍 측정 조건',
           'dropout_deg': '입사각 컷', 'lidar1': 'lidar1', 'lidar2': 'lidar2', 'floor_z': '바닥 z', 'goal_x': '골대 x',
           'goal_width': '골 폭', 'goal_height': '골 높이', 'goal_depth': '골 깊이', 'body_width': '몸통 폭', 'body_length': '몸통 길이',
-          'pivot_height': '피벗 높이', 'ball_radius': '공 반지름', 'platform': '전방 단', 'rails': '앞 레일', 'wall_y': '측벽',
+          'body_front_x': '키퍼 앞면 X', 'body_depth': '키퍼 두께', 'pivot_height': '피벗 높이', 'ball_radius': '공 반지름', 'platform': '전방 단', 'rails': '앞 레일', 'wall_y': '측벽',
           'ceiling_z': '천장', 'wall_front_x': '전방 벽', 'enabled': 'ROS 발행', 'stack': '실기 스택', 'publish_mode': '발행 모드',
           'difop': 'DIFOP', 'wait_ready': 'P1 포착 대기', 'ready_timeout': '포착 대기 한도', 'criteria': '판정 기준', 'faults': '고장 주입'}
 LIVE_GROUPS = {'shot', 'test'}         # 재시작 없이 다음 슛부터 반영되는 묶음
@@ -187,6 +187,8 @@ def tabs(be, mode=None, start=False):
             _f('scene.goal_width', '골 폭', 2.0, 4.0, '%.2f m', 0.01),
             _f('scene.goal_height', '골 높이', 1.5, 2.5, '%.2f m', 0.01),
             _f('scene.goal_depth', '골 깊이 (뒤로)', 0.5, 3.0, '%.2f m', 0.05),
+            _f('scene.body_front_x', '키퍼 앞면 X', -0.5, 0.5, '%+.2f m', 0.01, tip='라이다 TF 기준으로 필드 방향이 +X입니다.'),
+            _f('scene.body_depth', '키퍼 두께', 0.005, 0.4, '%.3f m', 0.005),
             _f('scene.body_width', '몸통 폭', 0.3, 1.0, '%.2f m', 0.01),
             _f('scene.body_length', '몸통 길이', 1.5, 3.0, '%.2f m', 0.01),
             _f('scene.pivot_height', '피벗 높이', 0.1, 0.6, '%.2f m', 0.01),

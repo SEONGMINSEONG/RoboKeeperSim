@@ -14,6 +14,7 @@ import yaml
 
 from .ball import BallParams
 from .keeper import KeeperModel
+from .keeper_shape import KeeperShape
 from .world import WorldTimeline
 
 _MOUNTS = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/sim_dual_lidar_calibration.yaml').read_text())
@@ -98,29 +99,18 @@ class Engine:
 
     def _collide_body(self, pos, vel):
         """Physical contact at the integration time; rendering transforms are not physics inputs."""
-        p = self.scene.p
+        shape = getattr(self.scene, 'keeper_shape', None)
+        if shape is None:
+            shape = self.scene.keeper_shape = KeeperShape(self.scene.p)
+        radius = self.scene.p['ball_radius']
+        if abs(pos[0] - self.scene.pivot[0]) >= shape.half_depth + radius:
+            return pos, vel, False
         a = np.radians(-self.keeper.angle)
         R = np.array([[1., 0., 0.], [0., np.cos(a), -np.sin(a)], [0., np.sin(a), np.cos(a)]])
-        q = R.T @ (pos - self.scene.pivot)                               # 몸통 좌표계
-        lo = np.array([-p['body_depth'] / 2, -p['body_width'] / 2, -p['pivot_height']])
-        hi = np.array([p['body_depth'] / 2, p['body_width'] / 2, p['body_length'] - p['pivot_height']])
-        r = p['ball_radius']
-        if np.any(q < lo - r) or np.any(q > hi + r):
+        contact = shape.contact(R.T @ (pos - self.scene.pivot), radius)
+        if contact is None:
             return pos, vel, False
-        c = np.clip(q, lo, hi)
-        d = q - c
-        dist = float(np.linalg.norm(d))
-        if dist >= r:
-            return pos, vel, False
-        if dist > 1e-9:
-            n_b = d / dist
-            push = r - dist
-        else:                                                            # 중심이 상자 안: 가장 얕은 면으로
-            pen = np.minimum(q - lo, hi - q)
-            i = int(np.argmin(pen))
-            n_b = np.zeros(3)
-            n_b[i] = 1.0 if (hi[i] - q[i]) < (q[i] - lo[i]) else -1.0
-            push = pen[i] + r
+        n_b, push = contact
         n = R @ n_b
         pos = pos + n * push
         vn = float(np.dot(vel, n))

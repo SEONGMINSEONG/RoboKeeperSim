@@ -1,0 +1,48 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="560" height="2290" viewBox="0 0 560 2290">
+<!-- Original print. The drawing's upper bore is at (243.446,2030.046). -->
+<defs>
+ <linearGradient id="navy"><stop stop-color="#151937"/><stop offset=".5" stop-color="#394892"/><stop offset="1" stop-color="#191d48"/></linearGradient>
+ <linearGradient id="skin"><stop stop-color="#be6652"/><stop offset=".45" stop-color="#ffbc98"/><stop offset="1" stop-color="#dc8066"/></linearGradient>
+ <linearGradient id="shirt" x2="0" y2="1"><stop stop-color="#16bbce"/><stop offset="1" stop-color="#06648c"/></linearGradient>
+ <linearGradient id="boot" x2="0" y2="1"><stop stop-color="#45475e"/><stop offset="1" stop-color="#121326"/></linearGradient>
+ <linearGradient id="sole" x2="0" y2="1"><stop stop-color="#fafafc"/><stop offset="1" stop-color="#b7b9ce"/></linearGradient>
+ <g id="leg" stroke-linejoin="round">
+  <path d="M65 1292 L218 1310 Q188 1425 193 1525 L177 1614 87 1608 Q84 1565 91 1520Z" fill="url(#skin)" stroke="#af5644" stroke-width="5"/>
+  <path d="M94 1504 Q138 1535 183 1496 Q171 1555 132 1552 Q111 1551 94 1504" fill="#ffbf9d"/>
+  <path d="M94 1563 Q130 1589 188 1564 C212 1698 171 1734 174 1847 L186 1940 114 1949 C124 1846 45 1692 94 1563Z" fill="url(#navy)" stroke="#151834" stroke-width="6"/>
+  <path d="M93 1587 Q135 1610 190 1584" stroke="#1c214e" stroke-width="9" fill="none"/>
+  <path d="M110 1913 Q136 1878 177 1906 L202 1975 196 2018 174 2021 Q166 2054 92 2057 Q48 2055 70 2016Z" fill="url(#boot)" stroke="#111122" stroke-width="7"/>
+  <path d="M72 2020 Q113 2037 151 2008 Q122 2050 72 2034" fill="#555976"/>
+ </g>
+ <g id="arm" stroke="#112547" stroke-width="8" stroke-linejoin="round">
+  <path d="M140 764 Q33 588 16 379 Q8 330 108 152 L197 204 Q134 334 150 392 L213 571 198 700Z" fill="url(#shirt)"/>
+  <path d="M54 507 L171 428 183 468 64 548Z" fill="#183765" stroke="none"/>
+  <path d="M42 374 L135 294 133 343 43 420Z" fill="#bbfaff" stroke="none"/>
+  <path d="M95 218 L112 86 Q113 28 136 25 L198 25 Q219 35 217 133 Q238 94 253 130 L209 230Z" fill="#f7faf9"/>
+  <path d="M143 32 L137 112 M174 30 L169 110 M201 41 L197 113" stroke="#6e8b9d" fill="none"/>
+  <path d="M89 196 L211 214 190 267 74 246Z" fill="#172d50"/>
+  <path d="M111 216 L171 226" stroke="#2bd2dd" stroke-width="12"/>
+ </g>
+</defs>
+<rect width="560" height="2290" fill="#fafafa"/>
+<path d="M53 2021 Q229 1974 435 2017 L431 2085 Q229 2118 57 2087Z" fill="url(#sole)" stroke="#9699b4" stroke-width="3"/>
+<use xlink:href="#leg"/>
+<use xlink:href="#leg" transform="translate(489 0) scale(-1 1)"/>
+<path d="M125 996 L414 1000 Q459 1141 467 1350 L285 1369 255 1211 225 1369 53 1344 Q62 1119 117 996Z" fill="url(#boot)" stroke="#12162c" stroke-width="9" stroke-linejoin="round"/>
+<path d="M114 1070 L80 1304 M401 1070 L439 1312" stroke="#0d99b6" stroke-width="14"/>
+<use xlink:href="#arm"/>
+<use xlink:href="#arm" transform="translate(560 0) scale(-1 1)"/>
+<path d="M213 430 L213 533 340 555 339 413" fill="url(#skin)" stroke="#903f32" stroke-width="7"/>
+<path d="M102 663 L148 524 215 480 Q270 563 340 481 L425 522 457 672 Q408 855 453 1025 L102 1022 Q147 827 102 663Z" fill="url(#shirt)" stroke="#0f3051" stroke-width="9"/>
+<path d="M130 605 L276 684 431 603 426 650 276 730 127 651Z" fill="#0c4269"/>
+<path d="M130 675 L276 751 425 677" fill="none" stroke="#43dcda" stroke-width="12"/>
+<path d="M226 502 Q271 579 341 493" fill="none" stroke="#17294c" stroke-width="23"/>
+<path d="M237 818 L277 787 300 787 300 940 257 940 257 839 237 855Z" fill="#f1fdff"/>
+<path d="M169 234 Q184 89 278 92 Q393 92 390 252 L374 371 Q352 449 278 458 Q203 443 179 364Z" fill="url(#skin)" stroke="#733230" stroke-width="8"/>
+<path d="M172 288 Q91 80 269 45 Q471 52 385 290 L347 183 Q250 221 202 178Z" fill="#242038"/>
+<path d="M188 155 Q236 51 350 112 L285 107 317 132 Q254 113 188 155" fill="#4f435a"/>
+<path d="M201 263 Q239 239 257 266 M298 265 Q337 244 357 263" stroke="#352638" stroke-width="13" fill="none"/>
+<ellipse cx="235" cy="294" rx="12" ry="17" fill="#232337"/><ellipse cx="325" cy="294" rx="12" ry="17" fill="#232337"/>
+<path d="M277 295 L265 332 291 333" fill="none" stroke="#ba5e4b" stroke-width="7"/>
+<path d="M231 366 Q277 381 330 363 Q279 429 231 366Z" fill="white" stroke="#793834" stroke-width="6"/>
+</svg>
