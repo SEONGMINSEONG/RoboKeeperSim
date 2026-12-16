@@ -22,7 +22,7 @@ C = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], float)      # ROS → Godot 기
 STATIC_NAMES = ('floor', 'ceiling', 'walls', 'goal', 'platform', 'rails')
 DYNAMIC_NAMES = ('body', 'ball')
 COLORS = dict(floor=(0.42, 0.42, 0.40), ceiling=(0.6, 0.6, 0.62), walls=(0.72, 0.74, 0.78), goal=(0.95, 0.95, 0.95),
-              platform=(0.35, 0.3, 0.25), rails=(0.5, 0.45, 0.2), body=(0.15, 0.35, 0.85), ball=(1.0, 0.55, 0.1))
+              platform=(0.35, 0.3, 0.25), rails=(0.5, 0.45, 0.2), body=(0.94, 0.94, 0.95), ball=(1.0, 0.55, 0.1))
 
 
 def godot_bin():

@@ -8,6 +8,27 @@ pytestmark = pytest.mark.skipif(os.environ.get('RKSIM_GPU_TESTS') != '1', reason
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_cad_upper_bore_and_front_stay_fixed_in_lidar_frame():
+    from rk_sim.engine import Engine
+    engine = Engine(ROOT/'config/airy_pattern.npz', timing_enabled=False)
+    try:
+        scene = engine.scene
+        vertices, _ = scene.geoms['body']
+        # The upper Ø35 mm bore is centered on the local X axis.
+        rim = vertices[np.isclose(np.linalg.norm(vertices[:, 1:], axis=1), .0175)]
+        assert len(rim) >= 16
+        for angle in (-75., 0., 75.):
+            scene.set_keeper_angle(angle)
+            rotation, pivot = scene.T_body[:3, :3], scene.T_body[:3, 3]
+            np.testing.assert_allclose((rim @ rotation.T + pivot).mean(axis=0),
+                                       [.0825, 0., scene.p['floor_z'] + .26], atol=1e-6)
+            world = vertices @ rotation.T + pivot
+            assert world[:, 0].max() == pytest.approx(.10)
+            assert world[:, 0].min() == pytest.approx(.065)
+    finally:
+        engine.destroy()
+
+
 @pytest.mark.parametrize('backend', ['python', 'cpp'])
 def test_default_floor_ball_at_8p5m_is_seen_with_5cm_optical_height(backend):
     from rk_sim.engine import Engine

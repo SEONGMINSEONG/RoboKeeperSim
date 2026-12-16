@@ -7,6 +7,7 @@ const Sidebar = preload("res://sidebar.gd")
 const StartScreen = preload("res://start.gd")
 const ResultDialog = preload("res://result_dialog.gd")
 const FX = preload("res://fx.gd")
+const KeeperVisual = preload("res://keeper_visual.gd")
 const UX = preload("res://ux.gd")
 
 const VIEW_KEYS := ["lidar1", "lidar2", "ball_pts", "zones", "zone_fill", "trail", "cross", "walls", "ceiling", "body", "kicker", "labels", "legend"]
@@ -15,8 +16,10 @@ const LABEL_COL := [Color(0.5, 0.5, 0.5), Color(0.45, 0.45, 0.42), Color(0.6, 0.
 	Color(0.3, 0.5, 1.0), Color(1.0, 0.25, 0.25), Color(0.8, 0.6, 0.2), Color(1.0, 0.45, 0.9)]      # 0 없음, 1 바닥, 2 천장, 3 벽, 4 골대, 5 몸통, 6 공, 7 소품, 8 키커
 ## 시점 프리셋: yaw 0 = Godot +z = ROS −y, 90 = ROS +x(슈터 쪽), 180 = ROS +y, 270 = ROS −x(골 뒤)
 const VIEWS := {"kicker": ["키커 중계", 90.0, 10.0, 4.0], "shooter": ["슈터", 90.0, 14.0, 11.0], "left": ["슈터 좌측", 125.0, 20.0, 10.0], "behind": ["골 뒤", 270.0, 18.0, 6.0],
-	"side": ["옆", 180.0, 12.0, 9.0], "top": ["위", 90.0, 80.0, 14.0]}
-const VIEW_ORDER := ["kicker", "shooter", "left", "behind", "side", "top"]
+	"side": ["옆", 180.0, 12.0, 9.0], "top": ["위", 90.0, 80.0, 14.0],
+	"panel": ["키퍼 정면", 90.0, 1.0, 2.48], "mount": ["키퍼 회전축", 204.0, 23.0, 0.95],
+	"feet": ["키퍼 발판", 90.0, 2.0, 0.69]}
+const VIEW_ORDER := ["kicker", "shooter", "left", "behind", "side", "top", "panel", "mount", "feet"]
 
 var args := {}
 var tcp := StreamPeerTCP.new()
@@ -28,6 +31,8 @@ var info := {}                         # scene.json
 var world_seq := -1
 var scene_root: Node3D = null
 var body: Node3D = null
+var fixed_mount: Node3D
+var origin_axes: MeshInstance3D
 var ball: Node3D = null
 var lidar_marks := []
 var pc := {}                           # lidar → MeshInstance3D
@@ -49,6 +54,8 @@ var main_cam: Camera3D
 var orbit := {"target": Vector3(0.0, 1.0, 0.0), "dist": 11.0, "yaw": deg_to_rad(90.0), "pitch": deg_to_rad(14.0)}
 var follow := false
 var view_name := "shooter"
+# Close-up overlays are temporary. Never save them into the training view.
+var detail_overlays := {}
 var show := {"lidar1": true, "lidar2": true, "ball_pts": true, "zones": true, "zone_fill": true, "trail": true, "cross": true,
 	"walls": true, "ceiling": false, "body": true, "kicker": true, "labels": true, "legend": true}
 var point_color := 0
@@ -262,6 +269,10 @@ func _handle(m: Dictionary, bin: PackedByteArray) -> void:
 
 # ================================================================== 설정 값 · 동작
 func _on_edit(k: String, v: Variant) -> void:
+	if detail_overlays.has(k):
+		detail_overlays[k] = bool(v)
+		_apply_view()
+		return
 	if k == "view.ui_zoom_auto" and not v:
 		var cur := get_window().content_scale_factor
 		_send({"type": "set", "k": k, "v": v})
@@ -342,8 +353,8 @@ func _on_mode(m: Dictionary) -> void:
 func _apply_view() -> void:
 	var vals: Dictionary = sidebar.vals
 	for k in VIEW_KEYS:
-		if vals.has("view." + k):
-			show[k] = bool(vals["view." + k])
+		var key: String = "view." + k
+		show[k] = bool(detail_overlays.get(key, vals.get(key, k != "ceiling")))
 	for k in toggles:
 		toggles[k].set_pressed_no_signal(show[k])
 	var pcm := int(vals.get("view.point_color", 0))
@@ -360,11 +371,14 @@ func _apply_view() -> void:
 	if int(vals.get("view.log_filter", 0)) != sidebar.feed_filter:
 		sidebar._set_feed_filter(int(vals.get("view.log_filter", 0)), false)
 	sidebar.set_widget("view.follow", follow)
+	origin_axes.visible = detail_overlays.is_empty()
 	legend_box.visible = show["legend"]
 	_set_vis("static_walls", show["walls"])
 	_set_vis("static_ceiling", show["ceiling"])
 	if body:
 		body.visible = show["body"]
+	if fixed_mount:
+		fixed_mount.visible = show["body"]
 	if kicker_root:
 		kicker_root.visible = show["kicker"]
 	if zones:
@@ -374,7 +388,7 @@ func _apply_view() -> void:
 	for l in zone_lbls:
 		l.visible = show["labels"] and show["zones"]
 	lbl_ball.visible = show["labels"] and lbl_ball.get_meta("on", false)
-	lbl_keeper.visible = show["labels"] and body != null
+	lbl_keeper.visible = show["labels"] and show["body"] and body != null
 
 # ================================================================== 장면
 func _on_world(m: Dictionary) -> void:
@@ -391,6 +405,7 @@ func _load_scene(path: String) -> void:
 		scene_root.queue_free()
 		scene_root = null
 	body = null
+	fixed_mount = null
 	ball = null
 	var doc := GLTFDocument.new()
 	var gstate := GLTFState.new()
@@ -419,34 +434,23 @@ func _load_scene(path: String) -> void:
 			ball = mi
 			ball.visible = false
 	for k in info.get("lidars", {}):
-		var s := MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		sm.radius = 0.04
-		sm.height = 0.08
-		s.mesh = sm
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = LIDAR_COL.get(k, Color.WHITE)
-		mat.emission_enabled = true
-		mat.emission = mat.albedo_color
-		s.material_override = mat
-		s.transform = _xf(info["lidars"][k]["T"])
-		scene_root.add_child(s)
-		var post := MeshInstance3D.new()           # 장착 기둥 (표시용): 바닥 → 센서
-		var pm := CylinderMesh.new()
-		pm.top_radius = 0.02
-		pm.bottom_radius = 0.03
-		var fy := float(info["floor_z"])
-		pm.height = maxf(s.position.y - fy, 0.01)
-		post.mesh = pm
-		post.position = Vector3(s.position.x, fy + pm.height / 2.0, s.position.z)
-		var pmat := StandardMaterial3D.new()
-		pmat.albedo_color = Color(0.3, 0.32, 0.36)
-		post.material_override = pmat
-		scene_root.add_child(post)
-	_build_zones()
+		KeeperVisual.sensor(scene_root, _xf(info["lidars"][k]["T"]))
 	var pv: Array = info["pivot"]
-	orbit["target"] = Vector3(pv[0], pv[1] + 0.8, pv[2])
+	if body:
+		fixed_mount = KeeperVisual.mount(body, Vector3(pv[0], pv[1], pv[2]), float(info["floor_z"]))
+	_build_zones()
+	_center_view()
 	lbl_keeper.visible = show["labels"]
+
+func _center_view() -> void:
+	var pv: Array = info["pivot"]
+	var target := Vector3(pv[0], pv[1], pv[2])
+	match view_name:
+		"mount": target += Vector3(-0.14, -0.042, 0)
+		"feet": target.y += 0.036
+		"panel": target.y += 0.885
+		_: target.y += 0.8
+	orbit["target"] = target
 
 static func _xf(a: Array) -> Transform3D:
 	return Transform3D(Basis(Vector3(a[0], a[4], a[8]), Vector3(a[1], a[5], a[9]), Vector3(a[2], a[6], a[10])),
@@ -605,7 +609,7 @@ func _build_overlays() -> void:
 	# 원점 축: ROS x 빨강(전방), y 초록(좌), z 파랑(상)
 	var p := PackedVector3Array([Vector3.ZERO, Vector3(1, 0, 0), Vector3.ZERO, Vector3(0, 0, -1), Vector3.ZERO, Vector3(0, 1, 0)])
 	var c := PackedColorArray([Color.RED, Color.RED, Color.GREEN, Color.GREEN, Color(0.3, 0.5, 1), Color(0.3, 0.5, 1)])
-	_mi(_line_mat(), _prim_mesh(Mesh.PRIMITIVE_LINES, p, c))
+	origin_axes = _mi(_line_mat(), _prim_mesh(Mesh.PRIMITIVE_LINES, p, c))
 	zone_fill_gt = _mi(_line_mat(true))
 	zone_fill_cmd = _mi(_line_mat(true))
 	trail_mesh = _mi(_line_mat(true))
@@ -784,14 +788,18 @@ func _preset(name: String) -> void:
 	if not VIEWS.has(name):
 		return
 	view_name = name
+	detail_overlays.clear()
+	if name in ["panel", "mount", "feet"]:
+		detail_overlays = {"view.lidar1": false, "view.lidar2": false, "view.zones": false,
+			"view.zone_fill": false, "view.labels": false, "view.legend": false}
+	_apply_view()
 	kcam_init = false
 	var v: Array = VIEWS[name]
 	orbit["yaw"] = deg_to_rad(float(v[1]))
 	orbit["pitch"] = deg_to_rad(float(v[2]))
 	orbit["dist"] = float(v[3])
 	if not info.is_empty():
-		var pv: Array = info["pivot"]
-		orbit["target"] = Vector3(pv[0], pv[1] + 0.8, pv[2])
+		_center_view()
 	_set_follow(false)
 	_update_cam()
 
@@ -862,6 +870,9 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_2: _preset("side")
 			KEY_3: _preset("behind")
 			KEY_4: _preset("top")
+			KEY_5: _preset("panel")
+			KEY_6: _preset("mount")
+			KEY_7: _preset("feet")
 			KEY_V: _preset(VIEW_ORDER[(VIEW_ORDER.find(view_name) + 1) % VIEW_ORDER.size()])
 			KEY_LEFT: _send({"type": "keeper", "delta": -15.0})
 			KEY_RIGHT: _send({"type": "keeper", "delta": 15.0})
@@ -950,7 +961,7 @@ func _process(dt: float) -> void:
 		pc[k].visible = show[k]
 	zone_fill_gt.visible = show["zone_fill"]
 	zone_fill_cmd.visible = show["zone_fill"]
-	target_line.visible = show["body"] and scene_root != null
+	target_line.visible = show["body"] and scene_root != null and detail_overlays.is_empty()
 	if shot_path != "" and scene_root != null and not st.is_empty():
 		if shot_at < 0:
 			shot_at = Time.get_ticks_msec() / 1000.0 + float(args.get("shot-delay", "6"))
@@ -1261,7 +1272,7 @@ func _build_help() -> void:
 	for it in [["P", "공을 P1(8.5 m)에 배치"], ["K", "킥 (표적은 슛 탭 설정)"], ["X", "공 치우기"], ["A", "자동 연속 슛 켜기 / 끄기"],
 			["← / →", "키퍼 ±15° (수동 개입으로 기록)"], ["↓", "키퍼 0°"], ["Space", "일시정지 / 재생"], ["[ / ]", "배속 ½ / ×2"],
 			["R", "재시작 (바뀐 조건 적용)"], ["좌클릭 드래그", "시점 회전"], ["우클릭 드래그", "시점 이동"], ["휠", "확대 / 축소"],
-			["1 2 3 4 · V", "슈터 / 옆 / 골 뒤 / 위 · 다음 시점"], ["F", "공 따라가기"], ["Z · T · C · W", "구역 · 궤적 · 천장 · 벽 표시"],
+			["1 2 3 4 · V", "슈터 / 옆 / 골 뒤 / 위 · 다음 시점"], ["5 6 7", "키퍼 정면 / 회전축 / 발판"], ["F", "공 따라가기"], ["Z · T · C · W", "구역 · 궤적 · 천장 · 벽 표시"],
 			["Ctrl+K", "명령 팔레트"], ["Ctrl+F", "설정 검색"], ["Ctrl+B", "사이드바 접기 / 펴기"], ["F1", "도움말"]]:
 		var c := K.chip(it[0], K.ACCENT)
 		c.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

@@ -208,6 +208,14 @@ class Backend:
             d = json.load(open(self._settings_path()))
         except (OSError, ValueError):
             return
+        scene = (d.get('cond') or {}).get('scene', {})
+        # Only migrate the old rectangular defaults, keeping custom dimensions.
+        if 'body_front_x' not in scene and (scene.get('body_width'), scene.get('body_length')) == (.55, 2.30):
+            del scene['body_width'], scene['body_length']
+        if ('panel_version' not in d and scene.get('body_depth') == .20
+                and scene.get('body_front_x') == .10 and scene.get('body_width') == .56
+                and scene.get('body_length') == 2.290046):
+            scene.pop('body_depth')
         self.cond = merge_cond(DEFAULT_COND, d.get('cond'))
         if isinstance(d.get('test'), dict):
             self.test.update(d['test'])
@@ -218,7 +226,7 @@ class Backend:
 
     def _save_settings(self):
         try:
-            json.dump(dict(cond=self.cond, test=self.test, view=self.view, mode_sel=self.mode_sel, regress_ros=self.regress_ros),
+            json.dump(dict(panel_version=1, cond=self.cond, test=self.test, view=self.view, mode_sel=self.mode_sel, regress_ros=self.regress_ros),
                       open(self._settings_path(), 'w'), ensure_ascii=False, indent=1)
         except OSError:
             pass
